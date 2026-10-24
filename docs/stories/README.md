@@ -9,7 +9,7 @@
 | Story | 範圍 | Phase | 前置 story | 狀態 |
 |---|---|---|---|---|
 | [story_01](story_01/README.md) | 專案骨架與品質檢查 | 1 | — | 完成 |
-| [story_02](story_02/README.md) | 課表資料模型與 JSON 驗證 | 1 | 01 | 待開始 |
+| [story_02](story_02/README.md) | 課表資料模型與 JSON 驗證 | 1 | 01 | 完成 |
 | [story_03](story_03/README.md) | 日期與訓練量計算 | 1 | 02 | 待開始 |
 | [story_04](story_04/README.md) | 本機資料庫與每日紀錄服務 | 1 | 02, 03 | 待開始 |
 | [story_05](story_05/README.md) | 課表匯入與週期管理 | 1 | 02, 03, 04 | 待開始 |
