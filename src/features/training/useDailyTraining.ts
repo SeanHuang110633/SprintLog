@@ -11,7 +11,12 @@ function errorMessage(error: unknown): string {
 }
 
 /** One shared view and one error channel for daily training UI. */
-export function useDailyTraining(service: TrainingService, programId: string, date: DateOnly) {
+export function useDailyTraining(
+  service: TrainingService,
+  programId: string,
+  date: DateOnly,
+  onSaved?: (record: DailyRecord) => void,
+) {
   const key = JSON.stringify([programId, date]);
   const [loadedView, setView] = useState<DailyView | null>(null);
   const [errorState, setError] = useState<{ key: string; message: string } | null>(null);
@@ -32,7 +37,8 @@ export function useDailyTraining(service: TrainingService, programId: string, da
 
   const applyRecord = useCallback((record: DailyRecord) => {
     setView({ programId, date, exercises: record.exercises, record });
-  }, [programId, date]);
+    onSaved?.(record);
+  }, [programId, date, onSaved]);
 
   const saveEdit = useCallback(async (instanceId: string, input: ExerciseEdit) => {
     const retryInput = structuredClone(input);

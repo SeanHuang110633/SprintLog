@@ -99,6 +99,33 @@ export class TrainingRepository {
     return (await this.db.get('dailyRecords', [programId, date])) ?? null;
   }
 
+  async listDailyRecords(programId: string, startDate: DateOnly, endDate: DateOnly): Promise<readonly DailyRecord[]> {
+    this.assertDate(startDate);
+    this.assertDate(endDate);
+    if (startDate > endDate) throw new RangeError('結束日期不可早於開始日期');
+    return this.db.getAll('dailyRecords', IDBKeyRange.bound([programId, startDate], [programId, endDate]));
+  }
+
+  async getWeeklyProgressExpanded(): Promise<boolean> {
+    const setting = await this.db.get('settings', 'uiPreferences');
+    return setting?.key === 'uiPreferences' ? setting.value.weeklyProgressExpanded !== false : true;
+  }
+
+  async setWeeklyProgressExpanded(expanded: boolean): Promise<void> {
+    const transaction = this.db.transaction('settings', 'readwrite');
+    try {
+      const store = transaction.objectStore('settings');
+      const previous = await store.get('uiPreferences');
+      const value = previous?.key === 'uiPreferences' ? previous.value : {};
+      await store.put({ key: 'uiPreferences', value: { ...value, weeklyProgressExpanded: expanded } });
+      await transaction.done;
+    } catch (error) {
+      try { transaction.abort(); } catch { /* Already completed or aborted. */ }
+      await transaction.done.catch(() => undefined);
+      throw error;
+    }
+  }
+
   async getDailyView(programId: string, date: DateOnly): Promise<DailyView> {
     this.assertDate(date);
     const transaction = this.db.transaction(['programs', 'dailyRecords'], 'readonly');

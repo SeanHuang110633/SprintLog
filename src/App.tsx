@@ -4,10 +4,14 @@ import { useWorkspace } from './app/useWorkspace';
 import { useState } from 'react';
 import { ProgramPanel } from './features/programs/ProgramPanel';
 import { DailyPanel } from './features/training/DailyPanel';
+import { WeeklyProgressPanel } from './features/training/WeeklyProgressPanel';
+import { toTaipeiDateOnly } from './domain/dateOnly';
 
 export function App() {
   const workspace = useWorkspace();
   const [unsavedDailyEdit, setUnsavedDailyEdit] = useState(false);
+  const [selectedDate, setSelectedDate] = useState(() => toTaipeiDateOnly(new Date()));
+  const [progressRefresh, setProgressRefresh] = useState(0);
   const activeProgram = workspace.programs.find((entry) => entry.programId === workspace.activeProgramId)?.program;
   return (
     <div className="app-shell">
@@ -38,11 +42,15 @@ export function App() {
             beforeProgramChange={() => {
               if (unsavedDailyEdit && !window.confirm('當日編輯尚未儲存，確定切換週期？')) return false;
               setUnsavedDailyEdit(false);
+              setSelectedDate(toTaipeiDateOnly(new Date()));
               return true;
             }}
           />
+          {activeProgram && <WeeklyProgressPanel program={activeProgram} selectedDate={selectedDate}
+            service={workspace.services.training} refreshToken={progressRefresh} />}
           {activeProgram && <DailyPanel key={activeProgram.programId} program={activeProgram}
-            service={workspace.services.training} onUnsavedChange={setUnsavedDailyEdit} />}
+            service={workspace.services.training} onUnsavedChange={setUnsavedDailyEdit}
+            onDateChange={setSelectedDate} onRecordSaved={() => setProgressRefresh((current) => current + 1)} />}
         </>}
 
         <section className="feature-strip" aria-label="功能概覽">

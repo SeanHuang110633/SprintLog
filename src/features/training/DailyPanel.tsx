@@ -12,9 +12,11 @@ type Props = Readonly<{
   program: Program;
   service: TrainingService;
   onUnsavedChange: (value: boolean) => void;
+  onDateChange?: (date: string) => void;
+  onRecordSaved?: () => void;
 }>;
 
-export function DailyPanel({ program, service, onUnsavedChange }: Props) {
+export function DailyPanel({ program, service, onUnsavedChange, onDateChange, onRecordSaved }: Props) {
   const [date, setDate] = useState(() => toTaipeiDateOnly(new Date()));
   const [unsaved, setUnsaved] = useState(false);
 
@@ -38,6 +40,7 @@ export function DailyPanel({ program, service, onUnsavedChange }: Props) {
     if (unsaved && !window.confirm('當日編輯尚未儲存，確定離開？')) return;
     markUnsaved(false);
     setDate(next);
+    onDateChange?.(next);
   }
 
   return <section className="panel" aria-labelledby="daily-heading">
@@ -49,14 +52,15 @@ export function DailyPanel({ program, service, onUnsavedChange }: Props) {
       <button type="button" className="subtle-button" onClick={() => navigate(toTaipeiDateOnly(new Date()))}>返回今天</button>
     </div>
     {!isDateWithinRange(date, program) ? <p className="notice">不在目前週期。請選擇 {program.startDate} ～ {program.endDate} 之間的日期，或切換週期。</p>
-      : <DailyContent key={`${program.programId}:${date}`} program={program} date={date} service={service} onUnsavedChange={markUnsaved} />}
+      : <DailyContent key={`${program.programId}:${date}`} program={program} date={date} service={service}
+        onUnsavedChange={markUnsaved} onRecordSaved={onRecordSaved} />}
   </section>;
 }
 
 type ContentProps = Readonly<Props & { date: string }>;
 
-function DailyContent({ program, date, service, onUnsavedChange }: ContentProps) {
-  const daily = useDailyTraining(service, program.programId, date);
+function DailyContent({ program, date, service, onUnsavedChange, onRecordSaved }: ContentProps) {
+  const daily = useDailyTraining(service, program.programId, date, onRecordSaved);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
   const [dirty, setDirty] = useState(false);

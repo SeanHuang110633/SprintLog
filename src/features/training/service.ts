@@ -39,6 +39,13 @@ export class TrainingService {
     return this.repository.getDailyView(programId, date);
   }
 
+  listDailyRecords(programId: string, startDate: DateOnly, endDate: DateOnly) {
+    return this.repository.listDailyRecords(programId, startDate, endDate);
+  }
+
+  getWeeklyProgressExpanded() { return this.repository.getWeeklyProgressExpanded(); }
+  setWeeklyProgressExpanded(expanded: boolean) { return this.repository.setWeeklyProgressExpanded(expanded); }
+
   setExerciseCompletion(programId: string, date: DateOnly, instanceId: string, completed: boolean) {
     return this.repository.updateDailyRecord(programId, date, (exercises) => editExercise(
       exercises,
