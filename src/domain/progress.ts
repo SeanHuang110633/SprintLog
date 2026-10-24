@@ -1,0 +1,72 @@
+import { isDateWithinRange } from './dateOnly';
+import type { DateRange } from './dateOnly';
+import { MUSCLE_GROUPS } from './types';
+import type { DailyRecord, MuscleGroup, Program } from './types';
+import { isCountedExercise } from './volume';
+
+export type MuscleTotals = Readonly<Record<MuscleGroup, number>>;
+export type MuscleProgress = Readonly<{
+  muscle: MuscleGroup;
+  plannedSets: number;
+  completedSets: number;
+  achievementRate: number | null; // Ratio: 1 means 100%; null means no planned target.
+  barFraction: number | null; // The visual bar caps at 1, while achievementRate may exceed 1.
+}>;
+
+function emptyTotals(): Record<MuscleGroup, number> {
+  return {
+    chest: 0, back: 0, biceps: 0, triceps: 0,
+    quads: 0, hamstrings: 0, shoulders: 0, core: 0,
+  };
+}
+
+/** Planned totals come only from the original Program, including removed daily exercises. */
+export function getPlannedSetsByMuscle(program: Program, week: DateRange): MuscleTotals {
+  const totals = emptyTotals();
+  for (const session of program.sessions) {
+    if (!isDateWithinRange(session.date, week)) continue;
+    for (const exercise of session.exercises) {
+      for (const group of exercise.plannedGroups) totals[exercise.primaryMuscle] += group.sets;
+    }
+  }
+  return totals;
+}
+
+/** Actual totals are recalculated from current completion state, never incrementally stored. */
+export function getCompletedSetsByMuscle(
+  program: Program, records: readonly DailyRecord[], week: DateRange,
+): MuscleTotals {
+  const totals = emptyTotals();
+  for (const record of records) {
+    if (record.programId !== program.programId
+      || !isDateWithinRange(record.date, week)
+      || !isDateWithinRange(record.date, program)) continue;
+
+    for (const exercise of record.exercises) {
+      if (!isCountedExercise(exercise)) continue;
+      for (const group of exercise.actualGroups) totals[exercise.primaryMuscle] += group.sets;
+    }
+  }
+  return totals;
+}
+
+export function getAchievementRate(completedSets: number, plannedSets: number): number | null {
+  return plannedSets === 0 ? null : completedSets / plannedSets;
+}
+
+export function getWeeklyProgress(
+  program: Program, records: readonly DailyRecord[], week: DateRange,
+): readonly MuscleProgress[] {
+  const planned = getPlannedSetsByMuscle(program, week);
+  const completed = getCompletedSetsByMuscle(program, records, week);
+  return MUSCLE_GROUPS.map((muscle) => {
+    const achievementRate = getAchievementRate(completed[muscle], planned[muscle]);
+    return {
+      muscle,
+      plannedSets: planned[muscle],
+      completedSets: completed[muscle],
+      achievementRate,
+      barFraction: achievementRate === null ? null : Math.min(1, achievementRate),
+    };
+  });
+}
