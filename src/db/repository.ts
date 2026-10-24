@@ -1,0 +1,141 @@
+import type { IDBPDatabase } from 'idb';
+import { isDateWithinRange, isValidDateOnly } from '../domain/dateOnly';
+import { projectPlannedExercises } from '../domain/dailyRecords';
+import { compareProgramContent, programContentSignature } from '../domain/programs';
+import { validateProgram } from '../domain/schemas';
+import type { DailyExerciseRecord, DailyRecord, DateOnly, Program, SyncStatus } from '../domain/types';
+import type { SprintLogDb, StoredProgram } from './schema';
+
+export type DailyView = Readonly<{
+  programId: string;
+  date: DateOnly;
+  exercises: readonly DailyExerciseRecord[];
+  record: DailyRecord | null;
+}>;
+
+export type ImportResult = 'new' | 'duplicate' | 'conflict';
+
+export class TrainingRepository {
+  constructor(private readonly db: IDBPDatabase<SprintLogDb>) {}
+
+  async importProgram(input: unknown, now = new Date()): Promise<ImportResult> {
+    const parsed = validateProgram(input);
+    if (!parsed.success) throw new Error(`課表驗證失敗：${parsed.errors[0]?.path ?? '$'}`);
+    const program = parsed.data;
+    const transaction = this.db.transaction('programs', 'readwrite');
+    try {
+      const store = transaction.objectStore('programs');
+      const previous = await store.get(program.programId);
+      const comparison = compareProgramContent(previous?.program, program);
+      if (comparison === 'new') {
+        const stored: StoredProgram = {
+          programId: program.programId,
+          program,
+          programHash: programContentSignature(program),
+          importedAt: now.toISOString(),
+        };
+        await store.put(stored);
+      }
+      await transaction.done;
+      return comparison;
+    } catch (error) {
+      try { transaction.abort(); } catch { /* Already completed or aborted. */ }
+      await transaction.done.catch(() => undefined);
+      throw error;
+    }
+  }
+
+  async getProgram(programId: string): Promise<Program | null> {
+    return (await this.db.get('programs', programId))?.program ?? null;
+  }
+
+  async getDailyRecord(programId: string, date: DateOnly): Promise<DailyRecord | null> {
+    this.assertDate(date);
+    return (await this.db.get('dailyRecords', [programId, date])) ?? null;
+  }
+
+  async getDailyView(programId: string, date: DateOnly): Promise<DailyView> {
+    this.assertDate(date);
+    const transaction = this.db.transaction(['programs', 'dailyRecords'], 'readonly');
+    const program = (await transaction.objectStore('programs').get(programId))?.program;
+    if (!program) throw new Error('找不到週期');
+    this.assertInProgram(date, program);
+    const record = (await transaction.objectStore('dailyRecords').get([programId, date])) ?? null;
+    await transaction.done;
+    return {
+      programId,
+      date,
+      exercises: record?.exercises ?? projectPlannedExercises(program, date),
+      record,
+    };
+  }
+
+  /** Mutation is synchronous so the transaction stays active until put commits. */
+  async updateDailyRecord(
+    programId: string,
+    date: DateOnly,
+    mutate: (exercises: readonly DailyExerciseRecord[]) => readonly DailyExerciseRecord[],
+    now = new Date(),
+  ): Promise<DailyRecord> {
+    this.assertDate(date);
+    const transaction = this.db.transaction(['programs', 'dailyRecords'], 'readwrite');
+    try {
+      const program = (await transaction.objectStore('programs').get(programId))?.program;
+      if (!program) throw new Error('找不到週期');
+      this.assertInProgram(date, program);
+      const store = transaction.objectStore('dailyRecords');
+      const previous = await store.get([programId, date]);
+      const source = previous?.exercises ?? projectPlannedExercises(program, date);
+      const exercises = structuredClone(mutate(structuredClone(source)));
+      const record: DailyRecord = {
+        programId,
+        date,
+        exercises,
+        updatedAt: now.toISOString(),
+        localRevision: (previous?.localRevision ?? 0) + 1,
+        syncStatus: 'dirty',
+      };
+      await store.put(record);
+      await transaction.done;
+      return record;
+    } catch (error) {
+      try { transaction.abort(); } catch { /* Already completed or aborted. */ }
+      await transaction.done.catch(() => undefined);
+      throw error;
+    }
+  }
+
+  /** A stale upload cannot overwrite the status of a newer local edit. */
+  async setSyncStatusIfRevision(
+    programId: string,
+    date: DateOnly,
+    expectedRevision: number,
+    status: SyncStatus,
+  ): Promise<boolean> {
+    this.assertDate(date);
+    const transaction = this.db.transaction('dailyRecords', 'readwrite');
+    try {
+      const store = transaction.objectStore('dailyRecords');
+      const previous = await store.get([programId, date]);
+      if (!previous || previous.localRevision !== expectedRevision) {
+        await transaction.done;
+        return false;
+      }
+      await store.put({ ...previous, syncStatus: status });
+      await transaction.done;
+      return true;
+    } catch (error) {
+      try { transaction.abort(); } catch { /* Already completed or aborted. */ }
+      await transaction.done.catch(() => undefined);
+      throw error;
+    }
+  }
+
+  private assertDate(date: DateOnly): void {
+    if (!isValidDateOnly(date)) throw new RangeError(`無效日期：${date}`);
+  }
+
+  private assertInProgram(date: DateOnly, program: Program): void {
+    if (!isDateWithinRange(date, program)) throw new RangeError('日期不在週期內');
+  }
+}

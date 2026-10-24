@@ -1,0 +1,24 @@
+import type { OpenDBCallbacks } from 'idb';
+import type { SprintLogDb } from './schema';
+
+export const DATABASE_VERSION = 2;
+
+/** Each version only adds schema. Existing rows are never cleared or rewritten. */
+export const upgradeSchema: NonNullable<OpenDBCallbacks<SprintLogDb>['upgrade']> = (
+  database,
+  oldVersion,
+  _newVersion,
+  transaction,
+) => {
+  if (oldVersion < 1) {
+    database.createObjectStore('programs', { keyPath: 'programId' });
+    database.createObjectStore('dailyRecords', { keyPath: ['programId', 'date'] });
+    database.createObjectStore('settings', { keyPath: 'key' });
+  }
+  if (oldVersion < 2) {
+    database.createObjectStore('syncMetadata', { keyPath: 'programId' });
+    const records = transaction.objectStore('dailyRecords');
+    records.createIndex('by-program', 'programId');
+    records.createIndex('by-sync-status', 'syncStatus');
+  }
+};
