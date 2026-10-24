@@ -7,6 +7,7 @@ import { DailyPanel } from './features/training/DailyPanel';
 import { WeeklyProgressPanel } from './features/training/WeeklyProgressPanel';
 import { toTaipeiDateOnly } from './domain/dateOnly';
 import { BackupPanel } from './features/backup/BackupPanel';
+import { GoogleConnectionPanel } from './features/sync/GoogleConnectionPanel';
 
 export function App() {
   const workspace = useWorkspace();
@@ -61,6 +62,7 @@ export function App() {
               setImportRevision((current) => current + 1);
               setProgressRefresh((current) => current + 1);
             }} />
+          <GoogleConnectionPanel repository={workspace.services.repository} />
         </>}
 
         <section className="feature-strip" aria-label="功能概覽">

@@ -71,6 +71,16 @@ export class TrainingRepository {
     }
   }
 
+  async getSpreadsheetId(): Promise<string | null> {
+    const setting = await this.db.get('settings', 'spreadsheetId');
+    return setting?.key === 'spreadsheetId' ? setting.value : null;
+  }
+
+  async setSpreadsheetId(id: string): Promise<void> {
+    if (!id.trim()) throw new Error('試算表 ID 不可空白');
+    await this.db.put('settings', { key: 'spreadsheetId', value: id });
+  }
+
   async updateProgramMetadata(programId: string, metadata: Pick<Program, 'name' | 'goal'>): Promise<StoredProgram> {
     const transaction = this.db.transaction('programs', 'readwrite');
     try {
