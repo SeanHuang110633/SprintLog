@@ -82,4 +82,12 @@ export class TrainingService {
       { instanceId, source: 'custom', exerciseKey, ...edit, completed: false },
     ]);
   }
+
+  removeCustomExercise(programId: string, date: DateOnly, instanceId: string) {
+    return this.repository.updateDailyRecord(programId, date, (exercises) => {
+      const target = exercises.find((exercise) => exercise.instanceId === instanceId);
+      if (!target || target.source !== 'custom') throw new Error('找不到當日自訂動作');
+      return exercises.filter((exercise) => exercise.instanceId !== instanceId);
+    });
+  }
 }

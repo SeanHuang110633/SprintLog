@@ -57,5 +57,33 @@ export function useDailyTraining(service: TrainingService, programId: string, da
     return saveEdit(pendingEdit.instanceId, pendingEdit.input);
   }, [pendingEdit, saveEdit]);
 
-  return { view, error, saving, pendingEdit, saveEdit, retryEdit };
+  const commit = useCallback(async (save: () => Promise<DailyRecord>) => {
+    setError(null);
+    setSaving(true);
+    try {
+      const record = await save();
+      applyRecord(record);
+      return record;
+    } catch (reason) {
+      setError({ key, message: errorMessage(reason) });
+      throw reason;
+    } finally {
+      setSaving(false);
+    }
+  }, [applyRecord, key]);
+
+  const setCompletion = useCallback((instanceId: string, completed: boolean) => commit(
+    () => service.setExerciseCompletion(programId, date, instanceId, completed),
+  ), [commit, service, programId, date]);
+  const setRemoved = useCallback((instanceId: string, removed: boolean) => commit(
+    () => service.setRemovedFromDay(programId, date, instanceId, removed),
+  ), [commit, service, programId, date]);
+  const addCustom = useCallback((exerciseKey: string, input: ExerciseEdit) => commit(
+    () => service.addCustomExercise(programId, date, exerciseKey, input),
+  ), [commit, service, programId, date]);
+  const removeCustom = useCallback((instanceId: string) => commit(
+    () => service.removeCustomExercise(programId, date, instanceId),
+  ), [commit, service, programId, date]);
+
+  return { view, error, saving, pendingEdit, saveEdit, retryEdit, setCompletion, setRemoved, addCustom, removeCustom };
 }

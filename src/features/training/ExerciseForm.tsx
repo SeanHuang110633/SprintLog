@@ -1,0 +1,80 @@
+import { useEffect, useRef, useState } from 'react';
+import type { FormEvent } from 'react';
+import { MUSCLE_GROUPS } from '../../domain/types';
+import type { DailyExerciseRecord, MuscleGroup } from '../../domain/types';
+import type { ExerciseEdit } from './service';
+
+const MUSCLE_LABELS: Record<MuscleGroup, string> = {
+  chest: '胸', back: '背', biceps: '二頭', triceps: '三頭',
+  quads: '股四頭', hamstrings: '腿後', shoulders: '肩', core: '核心',
+};
+
+type GroupInput = { sets: string; reps: string; weightKg: string };
+type Props = Readonly<{
+  exercise?: DailyExerciseRecord;
+  saving: boolean;
+  onSave: (input: ExerciseEdit, exerciseKey: string) => Promise<unknown>;
+  onCancel: () => void;
+  onDirty: () => void;
+}>;
+
+export function ExerciseForm({ exercise, saving, onSave, onCancel, onDirty }: Props) {
+  const [name, setName] = useState(exercise?.name ?? '');
+  const [exerciseKey, setExerciseKey] = useState(exercise?.exerciseKey ?? '');
+  const [muscle, setMuscle] = useState<MuscleGroup>(exercise?.primaryMuscle ?? 'quads');
+  const [groups, setGroups] = useState<GroupInput[]>(exercise?.actualGroups.map((group) => ({
+    sets: String(group.sets), reps: String(group.reps), weightKg: String(group.weightKg),
+  })) ?? [{ sets: '1', reps: '8', weightKg: '0' }]);
+  const [error, setError] = useState<string | null>(null);
+  const firstInput = useRef<HTMLInputElement>(null);
+  useEffect(() => { firstInput.current?.focus(); }, []);
+
+  function updateGroup(index: number, field: keyof GroupInput, value: string) {
+    setGroups((current) => current.map((group, position) => position === index ? { ...group, [field]: value } : group));
+    onDirty();
+  }
+
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    try {
+      if (!name.trim() || !exerciseKey.trim()) throw new Error('名稱與動作種類 ID 不可空白');
+      if (groups.some((group) => Object.values(group).some((value) => value.trim() === ''))) {
+        throw new Error('組數、次數與重量都必須填寫');
+      }
+      await onSave({
+        name,
+        primaryMuscle: muscle,
+        actualGroups: groups.map((group) => ({
+          sets: Number(group.sets), reps: Number(group.reps), weightKg: Number(group.weightKg),
+        })),
+      }, exerciseKey);
+      setError(null);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : '保存失敗，請重試');
+    }
+  }
+
+  return <form className="exercise-form" onSubmit={submit} aria-label={exercise ? `編輯 ${exercise.name}` : '新增自訂動作'}>
+    <div className="form-grid two-column">
+      <label>動作名稱<input ref={firstInput} value={name} onChange={(event) => { setName(event.target.value); onDirty(); }} required /></label>
+      <label>動作種類 ID<input value={exerciseKey} onChange={(event) => { setExerciseKey(event.target.value); onDirty(); }} required disabled={Boolean(exercise)} /></label>
+      <label>主要肌群<select value={muscle} onChange={(event) => { setMuscle(event.target.value as MuscleGroup); onDirty(); }}>
+        {MUSCLE_GROUPS.map((item) => <option key={item} value={item}>{MUSCLE_LABELS[item]}</option>)}
+      </select></label>
+    </div>
+    <div className="groups-editor">
+      {groups.map((group, index) => <div className="group-row" key={index}>
+        <label>組數<input type="number" min="1" step="1" value={group.sets} onChange={(event) => updateGroup(index, 'sets', event.target.value)} required /></label>
+        <label>次數<input type="number" min="1" step="1" value={group.reps} onChange={(event) => updateGroup(index, 'reps', event.target.value)} required /></label>
+        <label>重量 kg<input type="number" min="0" step="any" value={group.weightKg} onChange={(event) => updateGroup(index, 'weightKg', event.target.value)} required /></label>
+        <button type="button" className="subtle-button" onClick={() => { setGroups((current) => current.filter((_, position) => position !== index)); onDirty(); }}>移除這組</button>
+      </div>)}
+      <button type="button" className="subtle-button" onClick={() => { setGroups((current) => [...current, { sets: '1', reps: '8', weightKg: '0' }]); onDirty(); }}>新增重量組別</button>
+    </div>
+    {error && <p role="alert" className="error-box">{error}</p>}
+    <div className="button-row">
+      <button type="submit" disabled={saving}>保存當日修改</button>
+      <button type="button" className="subtle-button" onClick={onCancel}>取消</button>
+    </div>
+  </form>;
+}

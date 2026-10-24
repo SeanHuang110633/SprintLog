@@ -31,9 +31,10 @@ type Props = Readonly<{
   programs: readonly StoredProgram[];
   activeProgramId: string | null;
   onChange: () => Promise<void>;
+  beforeProgramChange?: () => boolean;
 }>;
 
-export function ProgramPanel({ service, programs, activeProgramId, onChange }: Props) {
+export function ProgramPanel({ service, programs, activeProgramId, onChange, beforeProgramChange }: Props) {
   const [text, setText] = useState('');
   const [preview, setPreview] = useState<ProgramPreview | null>(null);
   const [errors, setErrors] = useState<readonly string[]>([]);
@@ -86,6 +87,10 @@ export function ProgramPanel({ service, programs, activeProgramId, onChange }: P
   }
 
   async function chooseProgram(event: ChangeEvent<HTMLSelectElement>) {
+    if (beforeProgramChange && !beforeProgramChange()) {
+      event.target.value = activeProgramId ?? '';
+      return;
+    }
     setBusy(true);
     try {
       await service.setActiveProgramId(event.target.value);

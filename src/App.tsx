@@ -1,10 +1,14 @@
 import { Activity, CalendarDays, ChartNoAxesCombined } from 'lucide-react';
 import { EmptyState } from './components/EmptyState';
 import { useWorkspace } from './app/useWorkspace';
+import { useState } from 'react';
 import { ProgramPanel } from './features/programs/ProgramPanel';
+import { DailyPanel } from './features/training/DailyPanel';
 
 export function App() {
   const workspace = useWorkspace();
+  const [unsavedDailyEdit, setUnsavedDailyEdit] = useState(false);
+  const activeProgram = workspace.programs.find((entry) => entry.programId === workspace.activeProgramId)?.program;
   return (
     <div className="app-shell">
       <header className="site-header">
@@ -31,7 +35,14 @@ export function App() {
             programs={workspace.programs}
             activeProgramId={workspace.activeProgramId}
             onChange={workspace.refresh}
+            beforeProgramChange={() => {
+              if (unsavedDailyEdit && !window.confirm('當日編輯尚未儲存，確定切換週期？')) return false;
+              setUnsavedDailyEdit(false);
+              return true;
+            }}
           />
+          {activeProgram && <DailyPanel key={activeProgram.programId} program={activeProgram}
+            service={workspace.services.training} onUnsavedChange={setUnsavedDailyEdit} />}
         </>}
 
         <section className="feature-strip" aria-label="功能概覽">
