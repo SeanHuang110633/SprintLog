@@ -15,7 +15,7 @@
 | [story_05](story_05/README.md) | 課表匯入與週期管理 | 1 | 02, 03, 04 | 完成 |
 | [story_06](story_06/README.md) | 每日課表操作與當日編輯 | 1 | 04, 05 | 完成 |
 | [story_07](story_07/README.md) | 每週八肌群進度與首頁整合 | 1 | 03, 06 | 完成 |
-| [story_08](story_08/README.md) | 本機備份與 Phase 1 驗收 | 1 | 05, 06, 07 | 待開始 |
+| [story_08](story_08/README.md) | 本機備份與 Phase 1 驗收 | 1 | 05, 06, 07 | 完成 |
 | [story_09](story_09/README.md) | Google 授權與試算表連接 | 2 | 08 | 待開始 |
 | [story_10](story_10/README.md) | Sheets 結構與資料投影 | 2 | 09 | 待開始 |
 | [story_11](story_11/README.md) | 手動同步與可重試 Upsert | 2 | 10 | 待開始 |

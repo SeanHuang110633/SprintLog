@@ -4,8 +4,9 @@ import { TrainingRepository } from '../db/repository';
 import type { StoredProgram } from '../db/schema';
 import { ProgramService } from '../features/programs/service';
 import { TrainingService } from '../features/training/service';
+import { BackupService } from '../features/backup/service';
 
-type Services = Readonly<{ programs: ProgramService; training: TrainingService }>;
+type Services = Readonly<{ programs: ProgramService; training: TrainingService; backup: BackupService }>;
 
 export function useWorkspace() {
   const [services, setServices] = useState<Services | null>(null);
@@ -23,7 +24,7 @@ export function useWorkspace() {
       const programService = new ProgramService(repository);
       const [all, selected] = await Promise.all([programService.listPrograms(), programService.getActiveProgramId()]);
       if (!active) return;
-      setServices({ programs: programService, training: new TrainingService(repository) });
+      setServices({ programs: programService, training: new TrainingService(repository), backup: new BackupService(db) });
       setPrograms(all);
       setActiveProgramId(selected ?? all[0]?.programId ?? null);
     }).catch((reason: unknown) => {

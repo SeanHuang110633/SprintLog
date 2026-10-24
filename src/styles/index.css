@@ -87,6 +87,9 @@ h2 { margin: 0; font-size: clamp(21px, 3vw, 27px); letter-spacing: -.035em; }
 .progress-track { height: 10px; overflow: hidden; margin-top: 10px; border-radius: 999px; background: #e5ebe4; }
 .progress-track span { display: block; height: 100%; border-radius: inherit; background: #2b8b5b; }
 .progress-percent, .no-target { display: block; margin-top: 5px; color: #5b7261; font-size: 12px; }
+.backup-item { display: flex !important; align-items: center; gap: 10px !important; min-height: 44px; padding: 6px 0; overflow-wrap: anywhere; }
+.backup-item input { width: 20px; height: 20px; flex: none; accent-color: #287453; }
+.checkpoint-item { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 10px 0; }
 
 @media (max-width: 600px) {
   .site-header { padding: 19px 0; }

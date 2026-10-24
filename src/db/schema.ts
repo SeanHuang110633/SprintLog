@@ -23,6 +23,12 @@ export type Setting =
   | Readonly<{ key: 'spreadsheetId'; value: string }>
   | Readonly<{ key: 'uiPreferences'; value: Record<string, boolean> }>;
 
+export type BackupSnapshot = Readonly<{
+  backupId: string;
+  createdAt: string;
+  json: string;
+}>;
+
 export interface SprintLogDb extends DBSchema {
   programs: { key: string; value: StoredProgram };
   dailyRecords: {
@@ -32,4 +38,5 @@ export interface SprintLogDb extends DBSchema {
   };
   syncMetadata: { key: string; value: SyncMetadata };
   settings: { key: string; value: Setting };
+  backupSnapshots: { key: string; value: BackupSnapshot };
 }

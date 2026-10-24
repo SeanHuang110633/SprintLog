@@ -6,12 +6,14 @@ import { ProgramPanel } from './features/programs/ProgramPanel';
 import { DailyPanel } from './features/training/DailyPanel';
 import { WeeklyProgressPanel } from './features/training/WeeklyProgressPanel';
 import { toTaipeiDateOnly } from './domain/dateOnly';
+import { BackupPanel } from './features/backup/BackupPanel';
 
 export function App() {
   const workspace = useWorkspace();
   const [unsavedDailyEdit, setUnsavedDailyEdit] = useState(false);
   const [selectedDate, setSelectedDate] = useState(() => toTaipeiDateOnly(new Date()));
   const [progressRefresh, setProgressRefresh] = useState(0);
+  const [importRevision, setImportRevision] = useState(0);
   const activeProgram = workspace.programs.find((entry) => entry.programId === workspace.activeProgramId)?.program;
   return (
     <div className="app-shell">
@@ -48,9 +50,17 @@ export function App() {
           />
           {activeProgram && <WeeklyProgressPanel program={activeProgram} selectedDate={selectedDate}
             service={workspace.services.training} refreshToken={progressRefresh} />}
-          {activeProgram && <DailyPanel key={activeProgram.programId} program={activeProgram}
+          {activeProgram && <DailyPanel key={`${activeProgram.programId}:${importRevision}`} program={activeProgram}
             service={workspace.services.training} onUnsavedChange={setUnsavedDailyEdit}
             onDateChange={setSelectedDate} onRecordSaved={() => setProgressRefresh((current) => current + 1)} />}
+          <BackupPanel service={workspace.services.backup}
+            beforeImport={() => !unsavedDailyEdit || window.confirm('當日編輯尚未儲存，確定匯入備份？')}
+            onImported={async () => {
+              await workspace.refresh();
+              setUnsavedDailyEdit(false);
+              setImportRevision((current) => current + 1);
+              setProgressRefresh((current) => current + 1);
+            }} />
         </>}
 
         <section className="feature-strip" aria-label="功能概覽">
