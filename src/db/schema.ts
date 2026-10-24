@@ -6,6 +6,7 @@ export type StoredProgram = Readonly<{
   program: Program;
   programHash: string;
   importedAt: string;
+  metadataSyncStatus?: 'dirty' | 'synced';
 }>;
 
 export type SyncMetadata = Readonly<{

@@ -8,7 +8,7 @@ export function EmptyState() {
         <p className="card-kicker">尚無訓練週期</p>
         <h2 id="empty-title">準備好開始記錄了嗎？</h2>
         <p className="card-copy">匯入訓練課表後，就能逐日記錄完成內容，並查看一週的訓練組數。</p>
-        <p className="coming-soon">課表匯入功能建置中</p>
+        <p className="coming-soon">從下方匯入課表開始</p>
       </div>
     </section>
   );

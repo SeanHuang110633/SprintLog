@@ -34,6 +34,28 @@ h2 { margin: 0; font-size: clamp(21px, 3vw, 27px); letter-spacing: -.035em; }
 .feature-item { display: flex; align-items: center; gap: 9px; }
 .feature-item svg { color: #6a9775; }
 .site-footer { width: min(100% - 40px, 1000px); margin: 0 auto; padding: 24px 0 29px; border-top: 1px solid #e3e7df; color: #8a948d; font-size: 12px; }
+.panel { margin-top: 28px; padding: 28px; border: 1px solid #dce6de; border-radius: 22px; background: white; box-shadow: 0 12px 40px rgba(39, 65, 47, .04); }
+.panel h2 { margin-bottom: 20px; }
+.panel h3 { margin: 0 0 8px; }
+.panel p { line-height: 1.55; }
+.panel label { display: grid; gap: 7px; font-size: 14px; font-weight: 700; }
+.panel input, .panel textarea, .panel select, .panel button { font: inherit; }
+.panel input, .panel textarea, .panel select { width: 100%; padding: 11px 12px; border: 1px solid #bacbbf; border-radius: 9px; background: white; color: #20302b; }
+.panel textarea { resize: vertical; }
+.panel button { min-height: 44px; width: fit-content; padding: 10px 17px; border: 0; border-radius: 10px; background: #204d3c; color: white; font-weight: 700; cursor: pointer; }
+.panel button:disabled { opacity: .55; cursor: wait; }
+.panel details { margin-top: 20px; }
+.panel summary { cursor: pointer; font-weight: 700; padding: 8px 0; }
+.form-grid { display: grid; gap: 16px; margin: 15px 0; }
+.program-current { padding: 12px 0; }
+.program-current p { margin: 0 0 10px; }
+.preview, .error-box, .success-box { margin-top: 18px; padding: 16px; border-radius: 12px; }
+.preview { background: #f3f7f1; }
+.error-box { background: #fff0ec; color: #8c2f21; }
+.error-box p { margin: 4px 0; }
+.success-box { background: #e9f5eb; color: #245e37; }
+.muted { color: #8a6844; font-size: 13px; }
+.example-json { overflow-x: auto; max-height: 360px; padding: 15px; background: #f4f5f2; border-radius: 10px; font-size: 12px; }
 
 @media (max-width: 600px) {
   .site-header { padding: 19px 0; }
@@ -41,4 +63,5 @@ h2 { margin: 0; font-size: clamp(21px, 3vw, 27px); letter-spacing: -.035em; }
   .empty-card { margin-top: 34px; padding: 24px 20px; flex-direction: column; gap: 17px; border-radius: 20px; }
   .empty-icon { width: 50px; height: 50px; }
   .feature-strip { flex-direction: column; gap: 15px; }
+  .panel { padding: 20px; }
 }

@@ -1,7 +1,10 @@
 import { Activity, CalendarDays, ChartNoAxesCombined } from 'lucide-react';
 import { EmptyState } from './components/EmptyState';
+import { useWorkspace } from './app/useWorkspace';
+import { ProgramPanel } from './features/programs/ProgramPanel';
 
 export function App() {
+  const workspace = useWorkspace();
   return (
     <div className="app-shell">
       <header className="site-header">
@@ -19,7 +22,17 @@ export function App() {
           <p className="intro-copy">記下每天實際完成的重訓，清楚掌握每週八大肌群的訓練進度。</p>
         </section>
 
-        <EmptyState />
+        {workspace.error && <p role="alert" className="error-box">{workspace.error}</p>}
+        {!workspace.services && !workspace.error && <p role="status">正在載入本機資料…</p>}
+        {workspace.services && <>
+          {workspace.programs.length === 0 && <EmptyState />}
+          <ProgramPanel
+            service={workspace.services.programs}
+            programs={workspace.programs}
+            activeProgramId={workspace.activeProgramId}
+            onChange={workspace.refresh}
+          />
+        </>}
 
         <section className="feature-strip" aria-label="功能概覽">
           <div className="feature-item"><CalendarDays size={19} aria-hidden="true" /><span>按日期查看課表</span></div>

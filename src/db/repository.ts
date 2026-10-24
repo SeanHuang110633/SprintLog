@@ -1,7 +1,7 @@
 import type { IDBPDatabase } from 'idb';
 import { isDateWithinRange, isValidDateOnly } from '../domain/dateOnly';
 import { projectPlannedExercises } from '../domain/dailyRecords';
-import { compareProgramContent, programContentSignature } from '../domain/programs';
+import { compareProgramContent, programContentSignature, withProgramMetadata } from '../domain/programs';
 import { validateProgram } from '../domain/schemas';
 import type { DailyExerciseRecord, DailyRecord, DateOnly, Program, SyncStatus } from '../domain/types';
 import type { SprintLogDb, StoredProgram } from './schema';
@@ -47,6 +47,51 @@ export class TrainingRepository {
 
   async getProgram(programId: string): Promise<Program | null> {
     return (await this.db.get('programs', programId))?.program ?? null;
+  }
+
+  async listPrograms(): Promise<readonly StoredProgram[]> {
+    return this.db.getAll('programs');
+  }
+
+  async getActiveProgramId(): Promise<string | null> {
+    const setting = await this.db.get('settings', 'activeProgramId');
+    return setting?.key === 'activeProgramId' ? setting.value : null;
+  }
+
+  async setActiveProgramId(programId: string): Promise<void> {
+    const transaction = this.db.transaction(['programs', 'settings'], 'readwrite');
+    try {
+      if (!await transaction.objectStore('programs').get(programId)) throw new Error('找不到週期');
+      await transaction.objectStore('settings').put({ key: 'activeProgramId', value: programId });
+      await transaction.done;
+    } catch (error) {
+      try { transaction.abort(); } catch { /* Already completed or aborted. */ }
+      await transaction.done.catch(() => undefined);
+      throw error;
+    }
+  }
+
+  async updateProgramMetadata(programId: string, metadata: Pick<Program, 'name' | 'goal'>): Promise<StoredProgram> {
+    const transaction = this.db.transaction('programs', 'readwrite');
+    try {
+      const store = transaction.objectStore('programs');
+      const previous = await store.get(programId);
+      if (!previous) throw new Error('找不到週期');
+      const program = withProgramMetadata(previous.program, metadata);
+      const changed = program.name !== previous.program.name || program.goal !== previous.program.goal;
+      const updated: StoredProgram = {
+        ...previous,
+        program,
+        metadataSyncStatus: changed ? 'dirty' : previous.metadataSyncStatus,
+      };
+      if (changed) await store.put(updated);
+      await transaction.done;
+      return updated;
+    } catch (error) {
+      try { transaction.abort(); } catch { /* Already completed or aborted. */ }
+      await transaction.done.catch(() => undefined);
+      throw error;
+    }
   }
 
   async getDailyRecord(programId: string, date: DateOnly): Promise<DailyRecord | null> {
