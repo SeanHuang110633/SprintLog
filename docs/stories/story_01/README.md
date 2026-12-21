@@ -1,5 +1,7 @@
 # Story 01：專案骨架與品質檢查
 
+> 歷史 Phase 1 Story：下方已勾選項目代表當時實作驗收；Google 相關分層與舊 TECHSTACK 章節引用不屬於現行 Cloudflare 目標。
+
 - 狀態：完成
 - 階段：Phase 1
 - 前置相依：無

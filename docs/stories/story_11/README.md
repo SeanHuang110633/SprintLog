@@ -1,43 +1,41 @@
-# Story 11：手動同步與可重試 Upsert
+# Story 11：手動同步與條件式 Upsert
 
-- 狀態：待開始
+- 狀態：待驗證（本機實作與測試已進行；Cloudflare 平台及實機驗收待完成）
 - 階段：Phase 2
 - 前置相依：[story_10](../story_10/README.md)
-- 規格對照：SPEC §9.3、§10、AC-04；TECHSTACK §8.3
+- 規格對照：SPEC §9.2、§10、AC-04；TECHSTACK §6
 - 原始依據：[業務規格](../../spec.md)、[技術規格](../../techstack.md)
+
+> 舊 Google／GitHub Pages 方案的實作與驗證保留於 [completion.md](completion.md)，屬歷史紀錄，不代表本 Story 已完成。
 
 ## 目標與交付範圍
 
-完成「手動同步與可重試 Upsert」，交付以下實作內容與可重現的驗證證據。本 story 不代表現在已實作。
+完成「手動同步與條件式 Upsert」，交付實作、測試與可重現的驗證證據。
 
 ## 實作方法
 
-1. 同步 service 先取已保存快照與 revision、鎖住同裝置重複操作，再讀雲端 metadata 與日期列索引。
-2. 以 programId + date 更新原列或新增列；同步 Program 與 DailyRecord，禁止盲目 append。
-3. 寫入前比較雲端 hash／版本與上次同步快照，差異標為 conflict 並停止該筆寫入。
-4. API 確認成功後只標記所上傳 revision；請求期間又修改者保持 dirty，部分成功逐筆記錄。
-5. 顯示未同步、同步中、成功時間、失敗與衝突；429／5xx 有限次退避重試，其他錯誤保留資料。
+1. 以前端已保存的快照同步 Program 與 Daily Record，鎖定同裝置重複操作。
+2. 寫入附 expectedRevision；D1 條件式比較並寫入，版本不符回 409，避免兩裝置靜默覆蓋。
+3. 用穩定請求 ID 或內容比對處理成功回應遺失；逐筆確認上傳的本機 revision 才標 synced。
+4. 呈現待同步、同步中、成功時間、失敗與衝突；離線、額度超限與伺服器失敗保留本機紀錄。
 
 ## 靜態驗證方式
 
-遵循[共同驗證規則](../README.md#共同驗證規則)。本 story 完成後執行 `npm run lint`、`npm run typecheck`，保存退出碼與摘要；另外逐項審查：
+遵循[共同驗證規則](../README.md#共同驗證規則)。完成實作後執行 lint、typecheck，並審查：
 
-- [ ] 檢查所有同步成功標記都在 API 成功分支，錯誤與 finally 不可一律標 synced。
-- [ ] 逐一審查 revision 比較、重試重新讀取列索引、重複按鈕鎖與所有解鎖路徑。
-- [ ] 確認讀取比對版本後才寫入；文件明示 Sheets 無 CAS，不承諾強一致。
-
-靜態審查在完成紀錄填入對應檔案與行號、判定結果；任何缺漏均須修正或記為未完成。
+- [ ] 確認不能先讀再無條件寫，所有成功標記僅在雲端確認後發生。
+- [ ] 檢查 revision 比對、重試冪等、同步期間再編輯仍 dirty、finally 解鎖。
 
 ## 執行驗證與驗收條件
 
-以下屬實際執行驗證，不以靜態檢查通過代替。用相關單元、整合或人工操作覆蓋；另執行 `npm run build`。
+以相關單元、整合或人工操作驗證，並執行 build；靜態檢查不能代替執行驗收。
 
-- [ ] Mock 首次同步、重複同步、歷史修改、部分失敗、寫入成功但回應遺失後重試。
-- [ ] 測試同步期間本機再編輯仍 dirty、雲端不同版本停止寫入、token 失效、429／5xx 最終失敗不丟資料。
+- [ ] 測首次、重複、歷史修改、部分失敗、回應遺失與兩裝置同時寫入。
+- [ ] 測 409、401/403、429、5xx 及離線；每種失敗本機資料不遺失。
 
 ## 完成與紀錄
 
-- [ ] 前置 story 已通過對應 gate。
+- [ ] 前置 Story 的適用 gate 已通過。
 - [ ] 實作、靜態驗證與執行驗收全部完成。
-- [ ] 已填寫 [completion.md](completion.md)，附實際命令、結果、變更檔案與限制。
-- [ ] 更新本頁及 [stories 索引](../README.md) 狀態；未通過或未執行的項目不可勾選。
+- [ ] 新 Cloudflare 驗證結果已填入 cloudflare-completion.md；既有 [completion.md](completion.md) 保留作舊方案紀錄。
+- [ ] 更新本頁與 [Stories 索引](../README.md) 狀態；未通過項目不可勾選。

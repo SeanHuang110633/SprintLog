@@ -1,5 +1,7 @@
 # Story 08：本機備份與 Phase 1 驗收
 
+> 歷史 Phase 1 Story：下方已勾選項目代表當時本機功能驗收。Google 相關步驟與舊 TECHSTACK 章節引用保留作實作背景；現行 Phase 2 依 [Cloudflare Stories](../README.md)。
+
 - 狀態：完成
 - 階段：Phase 1
 - 前置相依：[story_05](../story_05/README.md), [story_06](../story_06/README.md), [story_07](../story_07/README.md)

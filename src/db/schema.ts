@@ -18,6 +18,14 @@ export type SyncMetadata = Readonly<{
   lastSyncedAt?: string;
 }>;
 
+export type SyncBaseline = Readonly<{
+  spreadsheetId: string;
+  programId: string;
+  date: string;
+  raw: string;
+  syncedAt: string;
+}>;
+
 export type Setting =
   | Readonly<{ key: 'activeProgramId'; value: string }>
   | Readonly<{ key: 'spreadsheetId'; value: string }>
@@ -29,6 +37,15 @@ export type BackupSnapshot = Readonly<{
   json: string;
 }>;
 
+export type CloudVersion = Readonly<{
+  userId: string;
+  kind: 'program' | 'record';
+  programId: string;
+  date: string;
+  revision: number;
+  fingerprint: string;
+}>;
+
 export interface SprintLogDb extends DBSchema {
   programs: { key: string; value: StoredProgram };
   dailyRecords: {
@@ -37,6 +54,8 @@ export interface SprintLogDb extends DBSchema {
     indexes: { 'by-program': string; 'by-sync-status': string };
   };
   syncMetadata: { key: string; value: SyncMetadata };
+  syncBaselines: { key: [string, string, string]; value: SyncBaseline };
   settings: { key: string; value: Setting };
   backupSnapshots: { key: string; value: BackupSnapshot };
+  cloudVersions: { key: [string, string, string, string]; value: CloudVersion };
 }

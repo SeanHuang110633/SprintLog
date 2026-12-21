@@ -71,6 +71,11 @@ h2 { margin: 0; font-size: clamp(21px, 3vw, 27px); letter-spacing: -.035em; }
 .exercise-title span { color: #66736d; font-size: 13px; }
 .group-summary { margin: 12px 0; padding-left: 22px; color: #58675e; line-height: 1.7; }
 .button-row { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 14px; }
+.restore-preview { margin-top: 20px; padding: 18px; border: 1px solid #dce6de; border-radius: 12px; }
+.restore-item { padding: 12px 0; border-top: 1px solid #e4ece5; overflow-wrap: anywhere; }
+.restore-item select { max-width: 220px; }
+.panel :is(button, input, textarea, select, summary):focus-visible, a:focus-visible { outline: 3px solid #bc7b38; outline-offset: 3px; }
+.panel h2, .panel h3, .exercise-title, .program-current { overflow-wrap: anywhere; }
 .exercise-form { margin-top: 16px; padding-top: 16px; border-top: 1px solid #e0e9e1; }
 .two-column { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .groups-editor { display: grid; gap: 12px; margin-top: 16px; }
@@ -106,4 +111,6 @@ h2 { margin: 0; font-size: clamp(21px, 3vw, 27px); letter-spacing: -.035em; }
   .exercise-top { align-items: flex-start; flex-direction: column; gap: 6px; }
   .weekly-heading-row { align-items: flex-start; flex-direction: column; }
   .progress-grid { grid-template-columns: 1fr; }
+  .button-row button { max-width: 100%; white-space: normal; text-align: left; }
+  .restore-preview { padding: 14px; }
 }

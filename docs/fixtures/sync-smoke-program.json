@@ -1,0 +1,26 @@
+{
+  "schemaVersion": 1,
+  "programId": "sprintlog-smoke-20261025",
+  "name": "SprintLog 同步驗收測試",
+  "goal": "虛構資料，只用於同步驗收",
+  "startDate": "2026-10-25",
+  "endDate": "2026-10-31",
+  "sessions": [
+    {
+      "sessionId": "smoke-day-1",
+      "date": "2026-10-25",
+      "title": "測試日",
+      "exercises": [
+        {
+          "exerciseId": "smoke-squat",
+          "exerciseKey": "smoke-squat",
+          "name": "測試深蹲",
+          "primaryMuscle": "quads",
+          "plannedGroups": [
+            { "sets": 2, "reps": 8, "weightKg": 20 }
+          ]
+        }
+      ]
+    }
+  ]
+}

@@ -1,7 +1,7 @@
 # Story 09 驗證紀錄：Google 授權與試算表連接
 
-- 狀態：待驗證
-- 開始／紀錄日期：2026-10-24（Asia/Taipei）
+- 狀態：完成
+- 開始／紀錄日期：2026-10-24；實帳驗收：2026-10-25（Asia/Taipei）
 - 實作者：Codex
 - Commit／PR：本機提交；尚無遠端 PR
 
@@ -32,16 +32,17 @@
 | 全套回歸 | `npm run test` | 通過／0 | 14 個測試檔、56 個測試通過。 |
 | 正式建置 | `npm run build` | 通過／0 | TypeScript 與 Vite 建置成功。 |
 | 未設定 Google 的瀏覽器畫面 | IAB `127.0.0.1:5174`，既有虛構測試資料 | 通過 | Google 區塊清楚顯示缺少 Client ID；訓練週期、3/4 週進度、當日紀錄與本機備份仍正常顯示。檢查後已停止 5174 開發服務。 |
-| Google 測試帳號授權、新建與 Picker | [設定步驟](google-setup.md) | **待執行** | 目前沒有 OAuth Client ID、API key／project number 與使用者帳號授權，不能宣稱實際串接成功或雲端權限已驗證。 |
+| Google 測試帳號授權、新建與 Picker | [設定步驟](google-setup.md)，本機 `127.0.0.1:5173` | 通過 | 使用者以測試帳號完成授權，建立「重練訓練紀錄」並在 Google Sheets 確認「僅限我使用」；介面回報可存取。完成受限 Picker API key 與專案編號設定後，使用者確認 Picker 可選取既有檔案；截圖顯示連接切換至「原順 訓練課表」，介面回報可存取。 |
+| 修正後品質檢查 | `npm run lint`、`npm run typecheck`、`npm run test`、`npm run build` | 全部通過／0 | 2026-10-25 執行；14 個測試檔、57 項測試通過，Vite 正式建置成功。 |
 
 ## 問題、修正與重驗
 
-初次檢查發現測試 fetch 替身的函式型別不符合瀏覽器 `fetch`，已修正；重新執行 lint、typecheck、全套測試與 build 均通過。沒有把 Google 回傳 token 或私人資料寫入測試輸出。
+初次檢查發現測試 fetch 替身的函式型別不符合瀏覽器 `fetch`，已修正。實帳建立試算表時，瀏覽器原生 `fetch` 因 receiver 不正確而失敗，介面誤顯示網路錯誤；已改以 `globalThis` 呼叫，並增加回歸測試。修正後實際建立與讀取成功，lint、typecheck、全套測試與 build 均通過。沒有把 Google 回傳 token、API key 或私人資料寫入測試輸出。
 
 ## 未完成項目與限制
 
-Google Cloud 專案設定、實際帳號 OAuth、私人檔案分享狀態、Picker 開啟及既有檔案授權尚未驗證。此項需要專案擁有者設定公開值並在瀏覽器主動授權，完成後才能把 Story 09 標記「完成」並開始依賴實際 Google 連接的後續 story 驗收。Story 10–11 才實作資料結構與寫入，Story 09 建立連接後不會立即上傳訓練資料。
+本機開發環境已完成 Google 實帳連接驗收。正式站點的 OAuth origin 與 API key 網站限制須於 Story 14 部署時補上；此項不影響 Story 09 本機驗收。Story 10–11 才實作資料結構與寫入，Story 09 建立連接後不會立即上傳訓練資料。
 
 ## 完成判定
 
-本機實作與模擬驗證通過；實際 Google 驗收待執行，因此 Story 09 維持「待驗證」。
+本機實作、模擬驗證與實際 Google 驗收通過；Story 09 完成，可開始 Story 10。

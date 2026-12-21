@@ -29,7 +29,8 @@ export class GoogleSheetsApi {
   private async request(url: string, token: string, init: RequestInit = {}): Promise<{ spreadsheetId: string; properties?: { title?: string } }> {
     let response: Response;
     try {
-      response = await this.fetcher(url, {
+      // Native browser fetch requires the global receiver, not this adapter.
+      response = await this.fetcher.call(globalThis, url, {
         ...init,
         headers: { Authorization: `Bearer ${token}`, ...(init.body ? { 'Content-Type': 'application/json' } : {}) },
       });

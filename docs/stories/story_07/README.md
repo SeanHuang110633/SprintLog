@@ -1,5 +1,7 @@
 # Story 07：每週八肌群進度與首頁整合
 
+> 歷史 Phase 1 Story：本機功能與已勾選驗收保留有效；雲端與部署的現行目標依 [Cloudflare Stories](../README.md)及[TECHSTACK 2.0](../../techstack.md)。
+
 - 狀態：完成
 - 階段：Phase 1
 - 前置相依：[story_03](../story_03/README.md), [story_06](../story_06/README.md)

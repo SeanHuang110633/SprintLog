@@ -37,6 +37,15 @@ it.each([[401, 'unauthorized'], [403, 'forbidden'], [404, 'missing']])('classifi
   expect(fetcher.mock.calls[0]?.[0]).toContain('existing-sheet');
 });
 
+it('calls fetch with the browser global receiver', async () => {
+  const fetcher = vi.fn<typeof fetch>(async function (this: unknown) {
+    if (this !== globalThis) throw new TypeError('Illegal invocation');
+    return new Response(JSON.stringify({ spreadsheetId: 'new-sheet' }));
+  });
+  await expect(new GoogleSheetsApi(fetcher).createPrivateSpreadsheet('temporary-token'))
+    .resolves.toMatchObject({ spreadsheetId: 'new-sheet' });
+});
+
 it('does not leak Google error bodies or access tokens into user-facing errors', async () => {
   const api = new GoogleSheetsApi(async () => new Response('temporary-token and private data', { status: 403 }));
   await expect(api.getSpreadsheet('temporary-token', 'id')).rejects.toEqual(new GoogleApiError('forbidden', 403));

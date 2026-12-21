@@ -7,6 +7,7 @@ import { DailyPanel } from './features/training/DailyPanel';
 import { WeeklyProgressPanel } from './features/training/WeeklyProgressPanel';
 import { toTaipeiDateOnly } from './domain/dateOnly';
 import { BackupPanel } from './features/backup/BackupPanel';
+import { CloudPanel } from './features/cloud/CloudPanel';
 import { GoogleConnectionPanel } from './features/sync/GoogleConnectionPanel';
 
 export function App() {
@@ -15,6 +16,7 @@ export function App() {
   const [selectedDate, setSelectedDate] = useState(() => toTaipeiDateOnly(new Date()));
   const [progressRefresh, setProgressRefresh] = useState(0);
   const [importRevision, setImportRevision] = useState(0);
+  const [legacyOpen, setLegacyOpen] = useState(false);
   const activeProgram = workspace.programs.find((entry) => entry.programId === workspace.activeProgramId)?.program;
   return (
     <div className="app-shell">
@@ -62,7 +64,22 @@ export function App() {
               setImportRevision((current) => current + 1);
               setProgressRefresh((current) => current + 1);
             }} />
-          <GoogleConnectionPanel repository={workspace.services.repository} />
+          <CloudPanel repository={workspace.services.repository} backup={workspace.services.backup}
+            refreshToken={progressRefresh + importRevision} onRestored={async () => {
+              await workspace.refresh();
+              setImportRevision((current) => current + 1);
+              setProgressRefresh((current) => current + 1);
+            }} />
+          {import.meta.env.VITE_ENABLE_LEGACY_GOOGLE_MIGRATION === 'true' && import.meta.env.VITE_GOOGLE_CLIENT_ID
+            && <details className="legacy-migration" onToggle={(event) => setLegacyOpen(event.currentTarget.open)}>
+            <summary>從舊 Google 試算表補回紀錄</summary>
+            {legacyOpen && <GoogleConnectionPanel migrationOnly repository={workspace.services.repository} backup={workspace.services.backup}
+              refreshToken={progressRefresh + importRevision} onRestored={async () => {
+                await workspace.refresh();
+                setImportRevision((current) => current + 1);
+                setProgressRefresh((current) => current + 1);
+              }} />}
+          </details>}
         </>}
 
         <section className="feature-strip" aria-label="功能概覽">

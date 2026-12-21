@@ -1,42 +1,41 @@
-# Story 09：Google 授權與試算表連接
+# Story 09：Cloudflare Access 與 Worker 基礎
 
-- 狀態：待驗證（本機實作與模擬檢查已完成；Google 實帳授權待執行）
+- 狀態：待驗證（本機實作與測試已進行；Cloudflare 平台及實機驗收待完成）
 - 階段：Phase 2
 - 前置相依：[story_08](../story_08/README.md)
-- 規格對照：SPEC §9.1、§9.4、AC-04–05；TECHSTACK §7
+- 規格對照：SPEC §9.1、AC-04–05；TECHSTACK §5、§8
 - 原始依據：[業務規格](../../spec.md)、[技術規格](../../techstack.md)
+
+> 舊 Google／GitHub Pages 方案的實作與驗證保留於 [completion.md](completion.md)，屬歷史紀錄，不代表本 Story 已完成。
 
 ## 目標與交付範圍
 
-完成「Google 授權與試算表連接」，交付以下實作內容與可重現的驗證證據。實際 Google Cloud 設定參見 [google-setup.md](google-setup.md)。
+完成「Cloudflare Access 與 Worker 基礎」，交付實作、測試與可重現的驗證證據。
 
 ## 實作方法
 
-1. 使用 GIS Token Model，由使用者點擊觸發授權；預設 drive.file scope，token 只保存在記憶體。
-2. 建立 Google API adapter、連接狀態與錯誤分類，401 引導重新授權，403、404 明確呈現原因。
-3. 首次連接建立私人「重練訓練紀錄」試算表並保存 ID；既有非 App 檔案必須經 Picker 明確選取授權。
-4. 設定公開 Client ID、開發／正式 origins；若 Picker 需要 API key，設定 referrer 與 API 限制並記錄設定步驟。
+1. 建立 Worker 入口與 Static Assets 設定，同一來源提供網站與 /api/*；設定 SPA fallback。
+2. 設定 Cloudflare Access 只允許指定 email，保護正式與預覽網址；Worker API 驗證 Access 身分，未授權一律拒絕。
+3. 建立本機 Worker 測試環境及安全回應；前端不包含 D1 憑證、Cloudflare API token 或私人資料。
+4. 保留舊 Google 模組供遷移；新介面不得誤顯示 Google 為現行雲端。
 
 ## 靜態驗證方式
 
-遵循[共同驗證規則](../README.md#共同驗證規則)。本 story 完成後執行 `npm run lint`、`npm run typecheck`，保存退出碼與摘要；另外逐項審查：
+遵循[共同驗證規則](../README.md#共同驗證規則)。完成實作後執行 lint、typecheck，並審查：
 
-- [x] 檢查沒有 Client Secret、Refresh Token、Service Account；token 不進儲存、URL、日誌與備份。
-- [x] 確認 scope 預設 drive.file，不能以知道檔名或 ID 取代 Picker 授權。
-- [x] 檢查 404 不自動新建另一份試算表；Google 功能不阻擋本機使用。
-
-靜態審查在完成紀錄填入對應檔案與行號、判定結果；任何缺漏均須修正或記為未完成。
+- [ ] 檢查所有 /api/* 路徑都需身分驗證，資料歸屬不從瀏覽器傳入的 userId 決定。
+- [ ] 檢查 Origin、方法、Content-Type、快取與日誌處理，靜態資產不包含私人資料。
 
 ## 執行驗證與驗收條件
 
-以下屬實際執行驗證，不以靜態檢查通過代替。用相關單元、整合或人工操作覆蓋；另執行 `npm run build`。
+以相關單元、整合或人工操作驗證，並執行 build；靜態檢查不能代替執行驗收。
 
-- [x] Mock 授權成功、取消、token 逾期、403、404；確認本機資料不受影響。
-- [ ] 以測試帳號驗證建立私人檔案與 Picker 選取；若缺 Google 設定，列為待驗證，不宣稱串接完成。
+- [ ] 測試未授權拒絕、核准／非核准使用者、API 與 SPA 路由。
+- [ ] 在測試部署確認 Access 保護正式及預覽網址；未實際驗證前保持待驗證。
 
 ## 完成與紀錄
 
-- [x] 前置 story 已通過對應 gate。
+- [ ] 前置 Story 的適用 gate 已通過。
 - [ ] 實作、靜態驗證與執行驗收全部完成。
-- [x] 已填寫 [completion.md](completion.md)，附實際命令、結果、變更檔案與限制。
-- [ ] 更新本頁及 [stories 索引](../README.md) 狀態；未通過或未執行的項目不可勾選。
+- [ ] 新 Cloudflare 驗證結果已填入 cloudflare-completion.md；既有 [completion.md](completion.md) 保留作舊方案紀錄。
+- [ ] 更新本頁與 [Stories 索引](../README.md) 狀態；未通過項目不可勾選。
