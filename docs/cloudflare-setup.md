@@ -73,7 +73,7 @@ npx wrangler deploy
 
 | 位置 | 應該放什麼 | 說明 |
 |---|---|---|
-| [wrangler.jsonc](../wrangler.jsonc) | `d1_databases[0].database_id`、（選配）`routes`、（選配）本機開發模擬 `access.dev` | D1 `database_id` 為資源識別碼，非機密，可放進設定檔。 |
+| [wrangler.jsonc](../wrangler.jsonc) | `d1_databases[0].database_id`、`vars.TEAM_DOMAIN`、`vars.POLICY_AUD`、`workers_dev`、`preview_urls`、`placement` | D1 `database_id`、Access Team Domain 與 Application AUD 皆為驗證設定識別碼，非機密，可放進設定檔。 |
 | `.env.local`（不進 git） | 一般情況**不需額外設定**（預設 `VITE_BASE_PATH=/`、`VITE_ENABLE_LEGACY_GOOGLE_MIGRATION=false`） | 僅在需要從舊 Google Sheet 補回紀錄時，暫時填入 `VITE_ENABLE_LEGACY_GOOGLE_MIGRATION=true`、`VITE_GOOGLE_CLIENT_ID`、`VITE_GOOGLE_API_KEY`、`VITE_GOOGLE_APP_ID`，遷移完成後移除。範本見 [.env.example](../.env.example)。 |
 | Cloudflare Access Policy | 允許登入的 Email | 由 Access 控管權限，不寫入程式碼或 `.env`。 |
 | **不可放入前端 / `.env`** | Cloudflare API Token、Account ID、D1 憑證 | Vite 會將 `VITE_*` 變數打包進前端 JS，絕不可存放敏感憑證。 |
@@ -84,8 +84,8 @@ npx wrangler deploy
 
 1. **未登入阻擋檢查**：用無痕視窗開啟正式網址與 `/api/snapshot`，確認會被導向 Cloudflare Access 登入頁或拒絕存取。
 2. **登入後 API 與同步檢查**：使用核准的 Email 登入，匯入測試課表（如 [docs/fixtures/sync-smoke-program.json](fixtures/sync-smoke-program.json)）並測試同步與跨瀏覽器還原。
-3. **`ctx.access` 與 Static Assets 相容性注意**：
-   - 目前 [worker/index.ts](../worker/index.ts) 透過 `context.access.getIdentity()` 取得登入者 Email。
-   - 若部署後登入成功但呼叫 `/api/*` 仍回傳 `401 Access 驗證尚未設定`（可能因 Workers Static Assets 內部路由未將 `ctx.access` 傳遞至使用者 Worker），需改為驗證請求標頭 `Cf-Access-Jwt-Assertion` 並驗證 Access JWT。
+3. **Static Assets 與 Access JWT 驗證架構**：
+   - 因 Cloudflare Workers Static Assets 內部 Router 不會將 `ctx.access` 傳遞至使用者 Worker，本專案已於 [worker/accessAuth.ts](../worker/accessAuth.ts) 實作標準的 `Cf-Access-Jwt-Assertion` 驗證流程，使用 `jose` 的 `createRemoteJWKSet` 與 `jwtVerify` 驗證 `RS256` 簽章、`iss`（`TEAM_DOMAIN`）、`aud`（`POLICY_AUD`）、`exp`、`nbf` 與 `email`。
+   - Worker 絕不信任未經驗證的 Email Header，亦不提供任何正式環境繞過開關。
 
-相關參考：[部署與遷移總覽](deployment.md)。
+相關參考：[部署與遷移總覽](deployment.md)、[第二階段正式部署報告](reports/2026-12-24-cloudflare-production.md)。

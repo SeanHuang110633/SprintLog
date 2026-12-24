@@ -1,6 +1,6 @@
 # SprintLog
 
-單人使用、手機優先的重訓週期紀錄網站。課表匯入、每日紀錄、週進度與本機備份已完成；Cloudflare Workers、D1 API、同步與還原皆已通過本機整合測試。正式 D1（`sprintlog`）與 Migration 已就緒，目前已先部署無資料存取的暫時維護頁 Worker，待 Cloudflare Zero Trust Access 政策綁定後即可切換為正式版。詳見[部署與遷移總覽](docs/deployment.md)、[Cloudflare 設定手冊](docs/cloudflare-setup.md)與[2026-12-24 部署報告](docs/reports/2026-12-24-cloudflare-deployment.md)。
+單人使用、手機優先的重訓週期紀錄網站。課表匯入、每日紀錄、週進度、本機備份與 Cloudflare Workers + D1 + Zero Trust Access（`Cf-Access-Jwt-Assertion` JWT 驗證）正式部署已完成。詳見[部署與遷移總覽](docs/deployment.md)、[Cloudflare 設定手冊](docs/cloudflare-setup.md)、[第一階段部署準備報告](docs/reports/2026-12-24-cloudflare-deployment.md)與[第二階段正式部署報告](docs/reports/2026-12-24-cloudflare-production.md)。
 
 ## 本機啟動
 

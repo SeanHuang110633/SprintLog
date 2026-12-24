@@ -1,6 +1,6 @@
 # SprintLog Cloudflare 部署與操作
 
-> 2026-12-24：Wrangler CLI（4.177.0）、正式 D1（`sprintlog`，APAC）與遠端 `0001_initial.sql` Migration 已完成；npm 漏洞已清零（`0 vulnerabilities`），所有單元測試（20 檔 / 77 測試）與本機 Worker + D1 + Access 模擬整合測試均已通過。目前線上已先部署無資料存取的暫時維護頁 Worker，待使用者於 Cloudflare Dashboard 綁定 Access Policy `SprintLog-Owner` 至 `sprintlog` 的 All traffic 後，再執行正式版部署。完整紀錄見 [2026-12-24 部署報告](reports/2026-12-24-cloudflare-deployment.md)。舊 GitHub Pages 工作流程未納入 git，不可用於新部署。
+> 2026-12-24（第二階段）：已修正 Cloudflare Workers Static Assets 下的身分驗證機制，改由 `worker/accessAuth.ts` 透過 `jose` 驗證 `Cf-Access-Jwt-Assertion` JWT（RS256 + 遠端 JWKS），並完成正式版本部署至 `https://sprintlog.wl110633sean.workers.dev`（Version ID：`2609b312-7a2b-427e-8b0a-0692e7256609`）。自動化測試（21 檔 / 91 測試）與 `npm audit`（0 漏洞）全數通過，未登入訪問首頁與 `/api/snapshot` 均已驗證受 Cloudflare Access 攔截。完整紀錄見[第一階段準備報告](reports/2026-12-24-cloudflare-deployment.md)與[第二階段正式部署報告](reports/2026-12-24-cloudflare-production.md)。舊 GitHub Pages 工作流程未納入 git，不可用於新部署。
 
 ## 部署前
 

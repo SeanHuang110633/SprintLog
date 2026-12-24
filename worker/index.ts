@@ -3,6 +3,7 @@ import { programContentSignature } from '../src/domain/programs';
 import { validateProgram } from '../src/domain/schemas';
 import type { DailyRecord, Program } from '../src/domain/types';
 import { recordFingerprint } from '../src/features/cloud/protocol';
+import { createAccessVerifier, type AccessAuthEnv, type AccessVerifierOptions } from './accessAuth';
 
 type QueryResult = { meta: { changes: number } };
 type Statement = {
@@ -12,8 +13,10 @@ type Statement = {
   run(): Promise<QueryResult>;
 };
 type Database = { prepare(sql: string): Statement };
-type Env = { DB: Database; ASSETS: { fetch(request: Request): Promise<Response> } };
-type Context = { access?: { getIdentity(): Promise<{ email?: string } | null> } };
+export type Env = AccessAuthEnv & {
+  DB: Database;
+  ASSETS: { fetch(request: Request): Promise<Response> };
+};
 type ProgramRow = { program_json: string; content_signature: string; revision: number };
 type RecordRow = { record_json: string; fingerprint: string; revision: number };
 
@@ -103,31 +106,36 @@ async function snapshot(db: Database, userId: string): Promise<Response> {
   });
 }
 
-export default {
-  async fetch(request: Request, env: Env, context: Context): Promise<Response> {
-    const url = new URL(request.url);
-    if (!url.pathname.startsWith('/api/')) return env.ASSETS.fetch(request);
-    if (!context.access) return json({ error: 'Access 驗證尚未設定' }, 401);
-    const identity = await context.access.getIdentity();
-    const userId = identity?.email?.trim().toLowerCase();
-    if (!userId) return json({ error: '無法確認登入身分' }, 401);
-    if (request.method !== 'GET' && request.headers.get('Origin') !== url.origin) return json({ error: '請求來源不允許' }, 403);
-    try {
-      if (url.pathname === '/api/snapshot' && request.method === 'GET') return snapshot(env.DB, userId);
-      const path = url.pathname.split('/').slice(2).map(decodeURIComponent);
-      if (request.method === 'PUT' && path[0] === 'programs' && path.length === 2) {
-        return putProgram(request, env.DB, userId, path[1]);
+export function createWorker(authOptions?: AccessVerifierOptions) {
+  const verifyAccess = createAccessVerifier(authOptions);
+
+  return {
+    async fetch(request: Request, env: Env): Promise<Response> {
+      const url = new URL(request.url);
+      if (!url.pathname.startsWith('/api/')) return env.ASSETS.fetch(request);
+      const auth = await verifyAccess(request, env);
+      if (!auth.ok) return json({ error: auth.error }, auth.status);
+      const userId = auth.email;
+      if (request.method !== 'GET' && request.headers.get('Origin') !== url.origin) return json({ error: '請求來源不允許' }, 403);
+      try {
+        if (url.pathname === '/api/snapshot' && request.method === 'GET') return snapshot(env.DB, userId);
+        const path = url.pathname.split('/').slice(2).map(decodeURIComponent);
+        if (request.method === 'PUT' && path[0] === 'programs' && path.length === 2) {
+          return putProgram(request, env.DB, userId, path[1]);
+        }
+        if (request.method === 'PUT' && path[0] === 'records' && path.length === 3) {
+          return putRecord(request, env.DB, userId, path[1], path[2]);
+        }
+        return json({ error: '找不到 API 路徑' }, 404);
+      } catch (error) {
+        if (error instanceof RangeError) return json({ error: error.message }, 413);
+        if (error instanceof SyntaxError || error instanceof Error && /資料|JSON|欄位|版本/.test(error.message)) {
+          return json({ error: '請求資料無效' }, 400);
+        }
+        return json({ error: '伺服器暫時無法處理' }, 500);
       }
-      if (request.method === 'PUT' && path[0] === 'records' && path.length === 3) {
-        return putRecord(request, env.DB, userId, path[1], path[2]);
-      }
-      return json({ error: '找不到 API 路徑' }, 404);
-    } catch (error) {
-      if (error instanceof RangeError) return json({ error: error.message }, 413);
-      if (error instanceof SyntaxError || error instanceof Error && /資料|JSON|欄位|版本/.test(error.message)) {
-        return json({ error: '請求資料無效' }, 400);
-      }
-      return json({ error: '伺服器暫時無法處理' }, 500);
-    }
-  },
-};
+    },
+  };
+}
+
+export default createWorker();

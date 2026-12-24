@@ -8,6 +8,10 @@
   "placement": {
     "mode": "off"
   },
+  "vars": {
+    "TEAM_DOMAIN": "https://withered-silence-d203.cloudflareaccess.com",
+    "POLICY_AUD": "840af15635790856a17e44fa989185c6ac94592fd4f36cd5fc2f9088370521f3"
+  },
   "assets": {
     "directory": "./dist",
     "binding": "ASSETS",
