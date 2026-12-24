@@ -3,6 +3,11 @@
   "name": "sprintlog",
   "main": "worker/index.ts",
   "compatibility_date": "2026-11-17",
+  "workers_dev": true,
+  "preview_urls": false,
+  "placement": {
+    "mode": "off"
+  },
   "assets": {
     "directory": "./dist",
     "binding": "ASSETS",
@@ -13,7 +18,7 @@
     {
       "binding": "DB",
       "database_name": "sprintlog",
-      "database_id": "00000000-0000-0000-0000-000000000000",
+      "database_id": "79d29649-46bd-4755-ac7c-baafacea3d5d",
       "migrations_dir": "migrations"
     }
   ]

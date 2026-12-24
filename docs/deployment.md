@@ -1,6 +1,6 @@
 # SprintLog Cloudflare 部署與操作
 
-> 2026-11-17：Worker、D1 schema、前端同步／還原已在本機實作並通過測試；正式 D1、Access、Wrangler 部署尚未完成。現有 `.github/workflows/deploy.yml` 是舊 GitHub Pages 工作流程，不可用來驗證本文件。
+> 2026-12-24：Wrangler CLI（4.177.0）、正式 D1（`sprintlog`，APAC）與遠端 `0001_initial.sql` Migration 已完成；npm 漏洞已清零（`0 vulnerabilities`），所有單元測試（20 檔 / 77 測試）與本機 Worker + D1 + Access 模擬整合測試均已通過。目前線上已先部署無資料存取的暫時維護頁 Worker，待使用者於 Cloudflare Dashboard 綁定 Access Policy `SprintLog-Owner` 至 `sprintlog` 的 All traffic 後，再執行正式版部署。完整紀錄見 [2026-12-24 部署報告](reports/2026-12-24-cloudflare-deployment.md)。舊 GitHub Pages 工作流程未納入 git，不可用於新部署。
 
 ## 部署前
 
@@ -10,11 +10,11 @@
 
 ## 目標部署順序
 
-1. 安裝官方 Wrangler CLI（`npm install -D wrangler`）；目前執行環境無法連接 npm registry，尚未把此套件加入 lockfile。安裝後在本機 D1 模擬環境套用 `migrations/0001_initial.sql`，跑完整品質 gate：`npm ci`、`npm run lint`、`npm run typecheck`、`npm run test`、`npm run build`，以及新 Worker／D1 整合測試。
-2. 建立正式 D1 資料庫 `sprintlog`，將回傳的 UUID 填入 [wrangler.jsonc](../wrangler.jsonc) 的 `database_id`，取代全零佔位 UUID。套用 migration：`npx wrangler d1 migrations apply sprintlog --remote`。Vite base 為 `/`；Static Assets 指向 `dist/`，SPA fallback 生效，`/api/*` 優先進 Worker。
-3. 執行 `npm run build` 後用 `npx wrangler deploy` 從本機部署；若需要自動部署，可改用私人 GitHub repo。兩者均不要求公開 repo。
-4. 在 Workers 設定 Cloudflare Access，正式與預覽網址只允許指定 email；Worker API 另驗證已通過 Access 的身分。核對所有可用網址與路由都受到保護。
-5. 用未登入瀏覽器測試被拒絕，核准帳號測試可進入。驗證 JS／CSS、重新整理、API、訓練資料讀寫與跨裝置還原，再記錄正式網址和實際結果。
+1. 安裝官方 Wrangler CLI（已納入 `devDependencies` 與 `package-lock.json`）。在本機 D1 模擬環境套用 `migrations/0001_initial.sql`，跑完整品質 gate：`npm ci`、`npm run lint`、`npm run typecheck`、`npm run test`、`npm run build`、`npx wrangler deploy --dry-run`，以及本機 Worker／D1／Access 模擬整合測試。
+2. 建立正式 D1 資料庫 `sprintlog`，將回傳的 UUID 填入 [wrangler.jsonc](../wrangler.jsonc) 的 `database_id`（已完成）。套用遠端 migration：`npx wrangler d1 migrations apply sprintlog --remote`（已完成），並以 `npx wrangler d1 migrations list sprintlog --remote` 確認無待套用項目。Vite base 為 `/`；Static Assets 指向 `./dist`，SPA fallback 生效，`/api/*` 優先進 Worker，且明確設定 `workers_dev: true`、`preview_urls: false`、`placement.mode: "off"`。
+3. 先部署不含業務功能與 D1 綁定的暫時維護頁 Worker（名稱 `sprintlog`），於 Cloudflare Dashboard 套用 Cloudflare Access Policy（`SprintLog-Owner`）至 `sprintlog` 的 All traffic，確認未登入請求被 Access 攔截。
+4. 確認 Access 保護生效後，執行 `npm run build` 與 `npx wrangler deploy` 部署正式版本；若未來需要自動部署，可改用私人 GitHub repo。兩者均不要求公開 repo。
+5. 用未登入瀏覽器測試被 Access 拒絕，核准帳號測試可進入。驗證 JS／CSS、重新整理、API、訓練資料讀寫與跨裝置還原，再更新部署報告中的正式版本號與驗收結果。
 
 ## 日常使用與資料遷移
 

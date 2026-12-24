@@ -17,14 +17,16 @@
 2. 選擇 **Free Plan**（免費額度內不收費，初次開通會需要填寫付款方式作驗證）並設定 Team Name。
 3. 登入方式預設已啟用 **One-time PIN**（寄 6 位數驗證碼到信箱）；若想使用 Google 登入，可至 **Settings → Authentication** 新增。
 
-### 3. 替 `sprintlog` 開啟 Cloudflare Access 保護（請於本機完成第一次 `wrangler deploy` 後執行）
-1. 進入 **Workers & Pages → `sprintlog` → Settings → Domains & Routes**。
-2. 在正式網址（`sprintlog.<你的子網域>.workers.dev` 或自訂網域）啟用 **Cloudflare Access**。
-3. 建立 Access Policy：
+### 3. 替 `sprintlog` 開啟 Cloudflare Access 保護（先部署暫時維護頁 Worker，再綁定 Access，最後部署正式版）
+為避免正式業務 API 與 D1 在 Access 尚未生效前短暫暴露，建議採兩階段部署：
+1. 先部署僅回傳 `503` 維護訊息、不連接 D1、無靜態資產的暫時 Worker（名稱 `sprintlog`），使 Worker 名稱在 Cloudflare Dashboard 中出現。
+2. 進入 **Workers & Pages → `sprintlog` → Settings → Domains & Routes**（或 **Zero Trust → Access → Applications**）。
+3. 針對 `sprintlog` 的 **All traffic**（正式網址 `sprintlog.<你的子網域>.workers.dev`）啟用 **Cloudflare Access**，並套用 Reusable Access Policy（`SprintLog-Owner`）：
    - **Action**：`Allow`
    - **Include**：`Emails`，**僅填入你自己的 Email**。
-4. 確認 **Preview URLs**：建議直接關閉 Preview URLs，或一併套用相同的 Access 保護，避免未受保護的預覽網址外流。
-5. 確認 **Smart Placement** 維持關閉（避免干擾 `ctx.access` 身分注入）。
+4. 確認 **Preview URLs** 已關閉（[wrangler.jsonc](../wrangler.jsonc) 已明確設定 `"preview_urls": false`）。
+5. 確認 **Smart Placement** 維持關閉（[wrangler.jsonc](../wrangler.jsonc) 已明確設定 `"placement": { "mode": "off" }`，避免干擾 `ctx.access` 身分注入）。
+6. 以未登入環境確認 `https://sprintlog.<你的子網域>.workers.dev` 已被 Access 攔截（導向登入頁）後，再於專案根目錄執行 `npx wrangler deploy` 部署正式版本。
 
 ### 4. （選配）建立 API Token
 - 若都在本機執行 `npx wrangler deploy`，**不需要**此步驟。
