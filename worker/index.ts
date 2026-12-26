@@ -20,22 +20,37 @@ export type Env = AccessAuthEnv & {
 type ProgramRow = { program_json: string; content_signature: string; revision: number };
 type RecordRow = { record_json: string; fingerprint: string; revision: number };
 
+class RequestError extends Error {
+  constructor(readonly status: 400 | 413, message: string) {
+    super(message);
+    this.name = 'RequestError';
+  }
+}
+
 function json(value: unknown, status = 200): Response {
   return Response.json(value, { status, headers: { 'Cache-Control': 'no-store' } });
 }
 
 async function body(request: Request): Promise<{ expectedRevision: number | null; data: unknown }> {
-  if (request.headers.get('Content-Type')?.split(';')[0] !== 'application/json') throw new Error('資料格式不正確');
-  const text = await request.text();
-  if (new TextEncoder().encode(text).byteLength > 1_000_000) throw new RangeError('資料超過單筆大小限制');
-  let parsed: unknown;
-  try { parsed = JSON.parse(text); } catch { throw new Error('JSON 格式錯誤'); }
-  if (!parsed || typeof parsed !== 'object') throw new Error('資料格式不正確');
-  const value = parsed as Record<string, unknown>;
-  if (value.expectedRevision !== null && (!Number.isSafeInteger(value.expectedRevision) || Number(value.expectedRevision) < 1)) {
-    throw new Error('預期版本不正確');
+  if (request.headers.get('Content-Type')?.split(';')[0]?.trim().toLowerCase() !== 'application/json') {
+    throw new RequestError(400, '資料格式不正確');
   }
-  if (!('expectedRevision' in value) || !('data' in value)) throw new Error('缺少必要欄位');
+  const text = await request.text();
+  if (new TextEncoder().encode(text).byteLength > 1_000_000) {
+    throw new RequestError(413, '資料超過單筆大小限制');
+  }
+  let parsed: unknown;
+  try { parsed = JSON.parse(text); } catch { throw new RequestError(400, 'JSON 格式錯誤'); }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new RequestError(400, '資料格式不正確');
+  }
+  const value = parsed as Record<string, unknown>;
+  if (!('expectedRevision' in value) || !('data' in value)) {
+    throw new RequestError(400, '缺少必要欄位');
+  }
+  if (value.expectedRevision !== null && (!Number.isSafeInteger(value.expectedRevision) || Number(value.expectedRevision) < 1)) {
+    throw new RequestError(400, '預期版本不正確');
+  }
   return { expectedRevision: value.expectedRevision as number | null, data: value.data };
 }
 
@@ -118,19 +133,25 @@ export function createWorker(authOptions?: AccessVerifierOptions) {
       const userId = auth.email;
       if (request.method !== 'GET' && request.headers.get('Origin') !== url.origin) return json({ error: '請求來源不允許' }, 403);
       try {
-        if (url.pathname === '/api/snapshot' && request.method === 'GET') return snapshot(env.DB, userId);
-        const path = url.pathname.split('/').slice(2).map(decodeURIComponent);
+        if (url.pathname === '/api/snapshot' && request.method === 'GET') {
+          return await snapshot(env.DB, userId);
+        }
+        let path: string[];
+        try {
+          path = url.pathname.split('/').slice(2).map(decodeURIComponent);
+        } catch {
+          throw new RequestError(400, '請求路徑格式不正確');
+        }
         if (request.method === 'PUT' && path[0] === 'programs' && path.length === 2) {
-          return putProgram(request, env.DB, userId, path[1]);
+          return await putProgram(request, env.DB, userId, path[1]);
         }
         if (request.method === 'PUT' && path[0] === 'records' && path.length === 3) {
-          return putRecord(request, env.DB, userId, path[1], path[2]);
+          return await putRecord(request, env.DB, userId, path[1], path[2]);
         }
         return json({ error: '找不到 API 路徑' }, 404);
       } catch (error) {
-        if (error instanceof RangeError) return json({ error: error.message }, 413);
-        if (error instanceof SyntaxError || error instanceof Error && /資料|JSON|欄位|版本/.test(error.message)) {
-          return json({ error: '請求資料無效' }, 400);
+        if (error instanceof RequestError) {
+          return json({ error: error.message }, error.status);
         }
         return json({ error: '伺服器暫時無法處理' }, 500);
       }

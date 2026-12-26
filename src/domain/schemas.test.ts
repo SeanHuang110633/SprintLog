@@ -3,6 +3,7 @@ import { isValidDateOnly } from './dateOnly';
 import { compareProgramContent, plannedInstanceId, programContentSignature, withProgramMetadata } from './programs';
 import { parseProgramJson, validateProgram } from './schemas';
 import type { ProgramValidationError } from './schemas';
+import { MUSCLE_GROUPS, MUSCLE_LABELS } from './types';
 import type { PlannedExercise, PlannedSession, Program } from './types';
 
 const squat: PlannedExercise = {
@@ -128,6 +129,76 @@ describe('program JSON validation', () => {
 
   it('returns a root error for malformed JSON', () => {
     expect(parseProgramJson('{bad')).toEqual({ success: false, errors: [{ path: '$', reason: 'JSON 格式錯誤' }] });
+  });
+
+  it('accepts all 11 supported muscle groups with matching labels and rejects unsupported values', () => {
+    expect(MUSCLE_GROUPS).toHaveLength(11);
+    expect(MUSCLE_LABELS).toEqual({
+      chest: '胸肌',
+      back: '背肌',
+      biceps: '二頭肌',
+      triceps: '三頭肌',
+      quads: '股四頭肌',
+      hamstrings: '腿後肌群',
+      shoulders: '三角肌',
+      core: '核心',
+      calves: '小腿肌群',
+      glutes: '臀肌',
+      adductors: '內收肌群',
+    });
+
+    const allMusclesProgram: Program = {
+      ...program,
+      programId: 'all-11-muscles',
+      sessions: [{
+        sessionId: 'all-muscles-day',
+        date: '2026-10-06',
+        title: '全肌群驗證日',
+        exercises: MUSCLE_GROUPS.map((muscle, index) => ({
+          exerciseId: `ex-${index + 1}`,
+          exerciseKey: `exercise_${muscle}`,
+          name: `${MUSCLE_LABELS[muscle]}訓練`,
+          primaryMuscle: muscle,
+          plannedGroups: [{ sets: 2, reps: 10, weightKg: 20 }],
+        })),
+      }],
+    };
+    const result = validateProgram(allMusclesProgram);
+    expect(result.success).toBe(true);
+
+    for (const badMuscle of ['legs', 'forearms', 'CALVES', 'glute', '']) {
+      expect(errorsFor({ ...program, sessions: [{ ...firstSession, exercises: [{ ...squat, primaryMuscle: badMuscle }] }] })).toEqual(
+        expect.arrayContaining([expect.objectContaining({ path: '$.sessions[0].exercises[0].primaryMuscle' })]),
+      );
+    }
+  });
+
+  it('validates a minimal GPP-1 fixture containing calves, glutes, and adductors exercises', () => {
+    const gppFixture: Program = {
+      schemaVersion: 1,
+      programId: 'gpp-1-minimal-fixture',
+      name: 'GPP-1 最小驗證課表',
+      goal: '驗證新增三肌群動作',
+      startDate: '2026-10-05',
+      endDate: '2026-11-22',
+      sessions: [
+        {
+          sessionId: 'gpp-day-1',
+          date: '2026-10-05',
+          title: '下肢與內收肌訓練',
+          exercises: [
+            { exerciseId: 'calf-stand', exerciseKey: 'single_leg_standing_calf_raise', name: '站姿單腳提踵', primaryMuscle: 'calves', plannedGroups: [{ sets: 3, reps: 12, weightKg: 10 }] },
+            { exerciseId: 'calf-seat', exerciseKey: 'seated_calf_raise', name: '坐姿提踵', primaryMuscle: 'calves', plannedGroups: [{ sets: 3, reps: 15, weightKg: 30 }] },
+            { exerciseId: 'glute-thrust', exerciseKey: 'single_leg_hip_thrust', name: '單腳臀推', primaryMuscle: 'glutes', plannedGroups: [{ sets: 3, reps: 10, weightKg: 20 }] },
+            { exerciseId: 'glute-ext', exerciseKey: 'roman_chair_hip_extension', name: '羅馬椅髖伸', primaryMuscle: 'glutes', plannedGroups: [{ sets: 3, reps: 12, weightKg: 10 }] },
+            { exerciseId: 'adductor-copenhagen', exerciseKey: 'short_lever_copenhagen_plank', name: '短槓桿哥本哈根棒式', primaryMuscle: 'adductors', plannedGroups: [{ sets: 3, reps: 8, weightKg: 0 }] },
+          ],
+        },
+      ],
+    };
+    const result = parseProgramJson(JSON.stringify(gppFixture));
+    expect(result.success).toBe(true);
+    if (result.success) expect(result.data.sessions[0].exercises).toHaveLength(5);
   });
 });
 

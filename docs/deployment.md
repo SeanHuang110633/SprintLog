@@ -1,6 +1,8 @@
 # SprintLog Cloudflare 部署與操作
 
-> 2026-12-24（第二階段）：已修正 Cloudflare Workers Static Assets 下的身分驗證機制，改由 `worker/accessAuth.ts` 透過 `jose` 驗證 `Cf-Access-Jwt-Assertion` JWT（RS256 + 遠端 JWKS），並完成正式版本部署至 `https://sprintlog.wl110633sean.workers.dev`（Version ID：`2609b312-7a2b-427e-8b0a-0692e7256609`）。自動化測試（21 檔 / 91 測試）與 `npm audit`（0 漏洞）全數通過，未登入訪問首頁與 `/api/snapshot` 均已驗證受 Cloudflare Access 攔截。完整紀錄見[第一階段準備報告](reports/2026-12-24-cloudflare-deployment.md)與[第二階段正式部署報告](reports/2026-12-24-cloudflare-production.md)。舊 GitHub Pages 工作流程未納入 git，不可用於新部署。
+> 2026-12-26（第三階段）：已完成十一種肌群擴充、Worker 非同步例外處理修正與 Cloudflare Workers Builds 自動部署準備（新增 `npm run check` 與 [Workers Builds 手冊](workers-builds.md)）；詳細紀錄見[第三階段開發報告](reports/2026-12-26-muscle-expansion.md)。
+>
+> 2026-12-24（第二階段）：已修正 Cloudflare Workers Static Assets 下的身分驗證機制，改由 `worker/accessAuth.ts` 透過 `jose` 驗證 `Cf-Access-Jwt-Assertion` JWT（RS256 + 遠端 JWKS），並完成正式版本部署至 `https://sprintlog.wl110633sean.workers.dev`（Version ID：`2609b312-7a2b-427e-8b0a-0692e7256609`）。完整紀錄見[第一階段準備報告](reports/2026-12-24-cloudflare-deployment.md)與[第二階段正式部署報告](reports/2026-12-24-cloudflare-production.md)。舊 GitHub Pages 工作流程未納入 git，不可用於新部署。
 
 ## 部署前
 

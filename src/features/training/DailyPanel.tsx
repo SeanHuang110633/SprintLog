@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { ChangeEvent } from 'react';
 import { addCalendarDays, isDateWithinRange, isValidDateOnly, toTaipeiDateOnly } from '../../domain/dateOnly';
 import { plannedInstanceId } from '../../domain/programs';
+import { MUSCLE_LABELS } from '../../domain/types';
 import type { DailyExerciseRecord, Program } from '../../domain/types';
 import { ExerciseForm } from './ExerciseForm';
 import type { ExerciseEdit } from './service';
@@ -163,7 +164,7 @@ function ExerciseCard({ exercise, busy, editing, onEdit, onCancel, onDirty, onSa
           onChange={(event) => { void onCompletion(event.target.checked).catch(() => undefined); }} />
         <span>{exercise.completed ? '已完成' : '未完成'}</span>
       </label>
-      <div className="exercise-title"><strong>{exercise.name}</strong><span>{exercise.primaryMuscle}</span></div>
+      <div className="exercise-title"><strong>{exercise.name}</strong><span>{MUSCLE_LABELS[exercise.primaryMuscle]}</span></div>
     </div>
     {exercise.removedFromDay ? <p className="muted">已從當日移除，原課表仍保留。</p> :
       <ul className="group-summary">{exercise.actualGroups.map((group, index) => <li key={index}>

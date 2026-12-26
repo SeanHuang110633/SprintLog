@@ -8,6 +8,7 @@
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
+    "check": "npm run lint && npm run typecheck && npm run test",
     "build": "tsc --noEmit && vite build"
   },
   "dependencies": {

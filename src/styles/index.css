@@ -50,7 +50,7 @@ h2 { margin: 0; font-size: clamp(21px, 3vw, 27px); letter-spacing: -.035em; }
 .program-current { padding: 12px 0; }
 .program-current p { margin: 0 0 10px; }
 .preview, .error-box, .success-box { margin-top: 18px; padding: 16px; border-radius: 12px; }
-.preview { background: #f3f7f1; }
+.preview { background: #f3f7f1; overflow-wrap: anywhere; }
 .error-box { background: #fff0ec; color: #8c2f21; }
 .error-box p { margin: 4px 0; }
 .success-box { background: #e9f5eb; color: #245e37; }
@@ -67,7 +67,7 @@ h2 { margin: 0; font-size: clamp(21px, 3vw, 27px); letter-spacing: -.035em; }
 .exercise-top { display: flex; gap: 16px; align-items: center; }
 .completion-check { display: flex !important; align-items: center; gap: 7px !important; min-width: 95px; min-height: 44px; cursor: pointer; }
 .completion-check input { width: 22px; height: 22px; accent-color: #287453; }
-.exercise-title { display: flex; align-items: baseline; gap: 10px; }
+.exercise-title { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 10px; }
 .exercise-title span { color: #66736d; font-size: 13px; }
 .group-summary { margin: 12px 0; padding-left: 22px; color: #58675e; line-height: 1.7; }
 .button-row { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 14px; }

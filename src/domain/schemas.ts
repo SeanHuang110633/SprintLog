@@ -22,7 +22,7 @@ export const plannedExerciseSchema = z.strictObject({
   exerciseId: nonBlank('動作 ID'),
   exerciseKey: nonBlank('動作種類 ID'),
   name: nonBlank('動作名稱'),
-  primaryMuscle: z.enum(MUSCLE_GROUPS, { error: '主要肌群必須是八大肌群之一' }),
+  primaryMuscle: z.enum(MUSCLE_GROUPS, { error: '主要肌群必須是系統支援的肌群分類之一' }),
   plannedGroups: z.array(setGroupSchema, { error: '原定組別必須是陣列' }).min(1, '至少需要一筆原定組別'),
 });
 

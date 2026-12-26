@@ -1,14 +1,9 @@
 import { useState } from 'react';
 import type { ChangeEvent, FormEvent } from 'react';
 import type { StoredProgram } from '../../db/schema';
-import { MUSCLE_GROUPS } from '../../domain/types';
+import { MUSCLE_GROUPS, MUSCLE_LABELS } from '../../domain/types';
 import type { ProgramPreview } from './service';
 import { ProgramService } from './service';
-
-const MUSCLE_LABELS: Record<(typeof MUSCLE_GROUPS)[number], string> = {
-  chest: '胸', back: '背', biceps: '二頭', triceps: '三頭',
-  quads: '股四頭', hamstrings: '腿後', shoulders: '肩', core: '核心',
-};
 
 const EXAMPLE_PROGRAM = JSON.stringify({
   schemaVersion: 1,

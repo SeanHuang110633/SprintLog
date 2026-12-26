@@ -32,7 +32,7 @@ export function App() {
         <section className="intro" aria-labelledby="page-title">
           <p className="eyebrow">SPRINT TRAINING LOG</p>
           <h1 id="page-title">每一次訓練，<br /><span>都看得見進步。</span></h1>
-          <p className="intro-copy">記下每天實際完成的重訓，清楚掌握每週八大肌群的訓練進度。</p>
+          <p className="intro-copy">記下每天實際完成的重訓，清楚掌握每週十一種肌群的訓練進度。</p>
         </section>
 
         {workspace.error && <p role="alert" className="error-box">{workspace.error}</p>}

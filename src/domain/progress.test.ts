@@ -3,6 +3,7 @@ import { addCalendarDays, getWeekRange, toTaipeiDateOnly } from './dateOnly';
 import { summarizeDailyExercisesByKey } from './exerciseSummary';
 import { getCompletedSetsByMuscle, getPlannedSetsByMuscle, getWeeklyProgress } from './progress';
 import { getVolumeLoadByExercise, getWeeklyVolumeLoad } from './volume';
+import { MUSCLE_GROUPS } from './types';
 import type { DailyExerciseRecord, DailyRecord, Program } from './types';
 
 const program: Program = {
@@ -144,7 +145,36 @@ describe('weekly muscle progress', () => {
     const custom = record([{ ...squat, source: 'custom', instanceId: 'custom:1', actualGroups: [{ sets: 5, reps: 8, weightKg: 0 }] }], '2026-10-13');
     const quads = getWeeklyProgress(program, [custom], emptyWeek).find((item) => item.muscle === 'quads');
     expect(quads).toMatchObject({ plannedSets: 0, completedSets: 5, achievementRate: null, barFraction: null });
-    expect(getWeeklyProgress(program, [], emptyWeek)).toHaveLength(8);
+    expect(getWeeklyProgress(program, [], emptyWeek)).toHaveLength(MUSCLE_GROUPS.length);
+  });
+
+  it('tracks planned, actual, zero-target, and over-100% progress for calves, glutes, and adductors', () => {
+    const expandedProgram: Program = {
+      ...program,
+      programId: 'expanded-muscles',
+      sessions: [{
+        sessionId: 'lower-expanded',
+        date: '2026-10-06',
+        title: '下肢完整課表',
+        exercises: [
+          { exerciseId: 'calf-1', exerciseKey: 'standing_calf', name: '站姿單腳提踵', primaryMuscle: 'calves', plannedGroups: [{ sets: 3, reps: 12, weightKg: 10 }] },
+          { exerciseId: 'glute-1', exerciseKey: 'hip_thrust', name: '單腳臀推', primaryMuscle: 'glutes', plannedGroups: [{ sets: 4, reps: 10, weightKg: 20 }] },
+          { exerciseId: 'add-1', exerciseKey: 'copenhagen', name: '短槓桿哥本哈根棒式', primaryMuscle: 'adductors', plannedGroups: [{ sets: 2, reps: 8, weightKg: 0 }] },
+        ],
+      }],
+    };
+    const daily = record([
+      { instanceId: 'planned:["lower-expanded","calf-1"]', source: 'planned', exerciseKey: 'standing_calf', name: '站姿單腳提踵', primaryMuscle: 'calves', actualGroups: [{ sets: 3, reps: 12, weightKg: 10 }], completed: true },
+      { instanceId: 'planned:["lower-expanded","glute-1"]', source: 'planned', exerciseKey: 'hip_thrust', name: '單腳臀推', primaryMuscle: 'glutes', actualGroups: [{ sets: 5, reps: 10, weightKg: 20 }], completed: true },
+      { instanceId: 'planned:["lower-expanded","add-1"]', source: 'planned', exerciseKey: 'copenhagen', name: '短槓桿哥本哈根棒式', primaryMuscle: 'adductors', actualGroups: [{ sets: 2, reps: 8, weightKg: 0 }], completed: false },
+    ], '2026-10-06', 'expanded-muscles');
+
+    const progress = getWeeklyProgress(expandedProgram, [daily], week);
+    expect(progress).toHaveLength(11);
+    expect(progress.find((item) => item.muscle === 'calves')).toMatchObject({ plannedSets: 3, completedSets: 3, achievementRate: 1, barFraction: 1 });
+    expect(progress.find((item) => item.muscle === 'glutes')).toMatchObject({ plannedSets: 4, completedSets: 5, achievementRate: 1.25, barFraction: 1 });
+    expect(progress.find((item) => item.muscle === 'adductors')).toMatchObject({ plannedSets: 2, completedSets: 0, achievementRate: 0, barFraction: 0 });
+    expect(progress.find((item) => item.muscle === 'chest')).toMatchObject({ plannedSets: 0, completedSets: 0, achievementRate: null, barFraction: null });
   });
 });
 

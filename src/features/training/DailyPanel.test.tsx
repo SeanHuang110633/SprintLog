@@ -126,3 +126,25 @@ it('shows a save error when a zero-set exercise is marked complete', async () =>
   await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('零實際組數'));
   expect((await repository.getDailyRecord(program.programId, today))?.exercises[0].completed).toBe(false);
 });
+
+it('allows selecting newly added muscle groups (calves, glutes, adductors) in custom exercise form', async () => {
+  await showPanel();
+  fireEvent.click(screen.getByRole('button', { name: '新增當日自訂動作' }));
+  const form = screen.getByRole('form', { name: '新增自訂動作' });
+  const muscleSelect = within(form).getByLabelText('主要肌群');
+  expect(within(muscleSelect).getAllByRole('option')).toHaveLength(11);
+  expect(within(muscleSelect).getByRole('option', { name: '小腿肌群' })).toHaveValue('calves');
+  expect(within(muscleSelect).getByRole('option', { name: '臀肌' })).toHaveValue('glutes');
+  expect(within(muscleSelect).getByRole('option', { name: '內收肌群' })).toHaveValue('adductors');
+
+  fireEvent.change(within(form).getByLabelText('動作名稱'), { target: { value: '短槓桿哥本哈根棒式' } });
+  fireEvent.change(within(form).getByLabelText('動作種類 ID'), { target: { value: 'copenhagen' } });
+  fireEvent.change(muscleSelect, { target: { value: 'adductors' } });
+  fireEvent.change(within(form).getByLabelText('組數'), { target: { value: '3' } });
+  fireEvent.submit(form);
+
+  await waitFor(() => expect(screen.getByText('短槓桿哥本哈根棒式')).toBeInTheDocument());
+  expect(screen.getByText('內收肌群')).toBeInTheDocument();
+  const saved = await repository.getDailyRecord(program.programId, today);
+  expect(saved?.exercises.at(-1)).toMatchObject({ name: '短槓桿哥本哈根棒式', primaryMuscle: 'adductors', source: 'custom' });
+});

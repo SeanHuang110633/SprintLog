@@ -28,9 +28,9 @@
 5. 確認 **Smart Placement** 維持關閉（[wrangler.jsonc](../wrangler.jsonc) 已明確設定 `"placement": { "mode": "off" }`，避免干擾 `ctx.access` 身分注入）。
 6. 以未登入環境確認 `https://sprintlog.<你的子網域>.workers.dev` 已被 Access 攔截（導向登入頁）後，再於專案根目錄執行 `npx wrangler deploy` 部署正式版本。
 
-### 4. （選配）建立 API Token
-- 若都在本機執行 `npx wrangler deploy`，**不需要**此步驟。
-- 僅在未來改用 GitHub Actions 自動部署時，才需到 **My Profile → API Tokens** 建立具備 Workers 與 D1 權限的 Token，並放入 GitHub Repository Secrets（`CLOUDFLARE_API_TOKEN`、`CLOUDFLARE_ACCOUNT_ID`）。
+### 4. 自動部署方式（推薦改用 Cloudflare Workers Builds）
+- 若希望推送至 GitHub `main` 時自動執行品質檢查並部署，請直接參考 [Cloudflare Workers Builds 自動部署手冊](workers-builds.md) 串接 GitHub（Build command：`npm run check && npm run build`，Deploy command：`npx wrangler deploy`），**不需**自行建立 API Token 或 GitHub Actions Workflow。
+- 若僅在本機執行 `npx wrangler deploy`，同樣**不需要**建立 API Token。
 
 ---
 

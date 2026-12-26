@@ -144,3 +144,37 @@ it('migrates v2 data to v3 without clearing any rows', async () => {
   expect((await targetRepo.getProgram(program.programId))?.name).toBe(program.name);
   expect(targetDb.objectStoreNames.contains('backupSnapshots')).toBe(true);
 });
+
+it('exports and imports backups containing calves, glutes, and adductors exercises alongside legacy programs', async () => {
+  const expanded: Program = {
+    schemaVersion: 1,
+    programId: 'expanded-backup-plan',
+    name: '十一肌群備份測試',
+    goal: '',
+    startDate: date,
+    endDate: '2026-10-12',
+    sessions: [{
+      sessionId: 'day-expanded',
+      date,
+      title: '下肢與內收',
+      exercises: [
+        { exerciseId: 'calf-1', exerciseKey: 'calf', name: '站姿單腳提踵', primaryMuscle: 'calves', plannedGroups: [{ sets: 3, reps: 12, weightKg: 10 }] },
+        { exerciseId: 'glute-1', exerciseKey: 'glute', name: '單腳臀推', primaryMuscle: 'glutes', plannedGroups: [{ sets: 3, reps: 10, weightKg: 20 }] },
+        { exerciseId: 'add-1', exerciseKey: 'adductor', name: '短槓桿哥本哈根棒式', primaryMuscle: 'adductors', plannedGroups: [{ sets: 3, reps: 8, weightKg: 0 }] },
+      ],
+    }],
+  };
+  await sourceRepo.importProgram(expanded);
+  const training = new TrainingService(sourceRepo);
+  await training.setExerciseCompletion(expanded.programId, date, plannedInstanceId('day-expanded', 'add-1'), true);
+
+  const exported = await source.exportJson();
+  const preview = await target.previewImport(exported);
+  if ('errors' in preview) throw new Error(JSON.stringify(preview.errors));
+  const applied = await target.applyImport(preview, preview.items.map((item) => item.key));
+  expect(applied).toMatchObject({ importedPrograms: 2, importedRecords: 1 });
+  const restoredProgram = await targetRepo.getProgram(expanded.programId);
+  expect(restoredProgram?.sessions[0].exercises.map((item) => item.primaryMuscle)).toEqual(['calves', 'glutes', 'adductors']);
+  const restoredRecord = await targetRepo.getDailyRecord(expanded.programId, date);
+  expect(restoredRecord?.exercises.find((item) => item.primaryMuscle === 'adductors')?.completed).toBe(true);
+});

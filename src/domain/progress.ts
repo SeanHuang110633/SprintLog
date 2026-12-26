@@ -14,10 +14,7 @@ export type MuscleProgress = Readonly<{
 }>;
 
 function emptyTotals(): Record<MuscleGroup, number> {
-  return {
-    chest: 0, back: 0, biceps: 0, triceps: 0,
-    quads: 0, hamstrings: 0, shoulders: 0, core: 0,
-  };
+  return Object.fromEntries(MUSCLE_GROUPS.map((muscle) => [muscle, 0])) as Record<MuscleGroup, number>;
 }
 
 /** Planned totals come only from the original Program, including removed daily exercises. */
@@ -51,7 +48,7 @@ export function getCompletedSetsByMuscle(
 }
 
 export function getAchievementRate(completedSets: number, plannedSets: number): number | null {
-  return plannedSets === 0 ? null : completedSets / plannedSets;
+  return plannedSets <= 0 ? null : completedSets / plannedSets;
 }
 
 export function getWeeklyProgress(

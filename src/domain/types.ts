@@ -7,9 +7,26 @@ export const MUSCLE_GROUPS = [
   'hamstrings',
   'shoulders',
   'core',
+  'calves',
+  'glutes',
+  'adductors',
 ] as const;
 
 export type MuscleGroup = (typeof MUSCLE_GROUPS)[number];
+
+export const MUSCLE_LABELS: Readonly<Record<MuscleGroup, string>> = {
+  chest: '胸肌',
+  back: '背肌',
+  biceps: '二頭肌',
+  triceps: '三頭肌',
+  quads: '股四頭肌',
+  hamstrings: '腿後肌群',
+  shoulders: '三角肌',
+  core: '核心',
+  calves: '小腿肌群',
+  glutes: '臀肌',
+  adductors: '內收肌群',
+};
 export type DateOnly = string; // An existing Gregorian date in YYYY-MM-DD form after validation.
 
 export type SetGroup = Readonly<{

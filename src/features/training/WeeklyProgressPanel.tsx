@@ -2,14 +2,9 @@ import { useEffect, useState } from 'react';
 import { getWeekRange } from '../../domain/dateOnly';
 import { getWeeklyProgress } from '../../domain/progress';
 import type { MuscleProgress } from '../../domain/progress';
-import { MUSCLE_GROUPS } from '../../domain/types';
-import type { MuscleGroup, Program } from '../../domain/types';
+import { MUSCLE_GROUPS, MUSCLE_LABELS } from '../../domain/types';
+import type { Program } from '../../domain/types';
 import type { TrainingService } from './service';
-
-const MUSCLE_LABELS: Record<MuscleGroup, string> = {
-  chest: '胸', back: '背', biceps: '二頭肌', triceps: '三頭肌',
-  quads: '股四頭肌', hamstrings: '腿後肌', shoulders: '肩', core: '核心',
-};
 
 type Props = Readonly<{
   program: Program;

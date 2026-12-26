@@ -1,6 +1,6 @@
 # SprintLog
 
-單人使用、手機優先的重訓週期紀錄網站。課表匯入、每日紀錄、週進度、本機備份與 Cloudflare Workers + D1 + Zero Trust Access（`Cf-Access-Jwt-Assertion` JWT 驗證）正式部署已完成。詳見[部署與遷移總覽](docs/deployment.md)、[Cloudflare 設定手冊](docs/cloudflare-setup.md)、[第一階段部署準備報告](docs/reports/2026-12-24-cloudflare-deployment.md)與[第二階段正式部署報告](docs/reports/2026-12-24-cloudflare-production.md)。
+單人使用、手機優先的重訓週期紀錄網站。支援十一種肌群課表匯入、每日紀錄、週進度、本機備份與 Cloudflare Workers + D1 + Zero Trust Access（`Cf-Access-Jwt-Assertion` JWT 驗證）正式部署。詳見[部署與遷移總覽](docs/deployment.md)、[Cloudflare 設定手冊](docs/cloudflare-setup.md)、[Workers Builds 自動部署手冊](docs/workers-builds.md)，以及歷次階段報告（[第一階段](docs/reports/2026-12-24-cloudflare-deployment.md)｜[第二階段](docs/reports/2026-12-24-cloudflare-production.md)｜[第三階段](docs/reports/2026-12-26-muscle-expansion.md)）。
 
 ## 本機啟動
 
@@ -16,10 +16,8 @@ npm run dev
 ## 品質檢查
 
 ```bash
-npm run lint
-npm run typecheck
-npm run test
+npm run check   # 等同依序執行 lint、typecheck、test
 npm run build
 ```
 
-需求與技術依據在 [docs](docs/README.md)。
+或個別執行 `npm run lint`、`npm run typecheck`、`npm run test`、`npm run build`。需求與技術依據在 [docs](docs/README.md)。

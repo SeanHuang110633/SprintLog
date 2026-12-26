@@ -1,13 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
-import { MUSCLE_GROUPS } from '../../domain/types';
+import { MUSCLE_GROUPS, MUSCLE_LABELS } from '../../domain/types';
 import type { DailyExerciseRecord, MuscleGroup } from '../../domain/types';
 import type { ExerciseEdit } from './service';
-
-const MUSCLE_LABELS: Record<MuscleGroup, string> = {
-  chest: '胸', back: '背', biceps: '二頭', triceps: '三頭',
-  quads: '股四頭', hamstrings: '腿後', shoulders: '肩', core: '核心',
-};
 
 type GroupInput = { sets: string; reps: string; weightKg: string };
 type Props = Readonly<{

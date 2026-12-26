@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, it } from 'vitest';
 import { openSprintLogDb } from '../../db';
 import { TrainingRepository } from '../../db/repository';
 import { plannedInstanceId } from '../../domain/programs';
+import { MUSCLE_GROUPS, MUSCLE_LABELS } from '../../domain/types';
 import type { Program } from '../../domain/types';
 import { TrainingService } from './service';
 import { WeeklyProgressPanel } from './WeeklyProgressPanel';
@@ -41,8 +42,11 @@ it('replays 0/7 to 8/7 from saved records and caps only the bar', async () => {
   const view = render(<WeeklyProgressPanel program={program} selectedDate="2026-10-06" service={service} refreshToken={0} />);
   await waitFor(() => expect(screen.getByText('0 / 7 組')).toBeInTheDocument());
   expect(screen.getByText('2026-10-05 ～ 2026-10-11（週一至週日）')).toBeInTheDocument();
-  expect(screen.getAllByText(/組$/)).toHaveLength(8);
-  expect(screen.getAllByText('— 無目標')).toHaveLength(7);
+  expect(screen.getAllByText(/組$/)).toHaveLength(MUSCLE_GROUPS.length);
+  expect(screen.getAllByText('— 無目標')).toHaveLength(MUSCLE_GROUPS.length - 1);
+  for (const muscle of MUSCLE_GROUPS) {
+    expect(screen.getByText(MUSCLE_LABELS[muscle])).toBeInTheDocument();
+  }
   let revision = 0;
   const update = async (expected: string) => {
     revision += 1;
@@ -80,10 +84,10 @@ it('switches weeks and programs, preserves collapse, and assigns actual sets to 
   view.rerender(<WeeklyProgressPanel program={program} selectedDate="2026-10-06" service={service} refreshToken={1} />);
   await waitFor(() => expect(screen.getByText('2 / 0 組')).toBeInTheDocument());
   expect(screen.getByText('0 / 7 組')).toBeInTheDocument();
-  expect(screen.getAllByText('— 無目標')).toHaveLength(7);
+  expect(screen.getAllByText('— 無目標')).toHaveLength(MUSCLE_GROUPS.length - 1);
 
   view.rerender(<WeeklyProgressPanel program={program} selectedDate="2026-10-13" service={service} refreshToken={1} />);
-  await waitFor(() => expect(screen.getAllByText('0 / 0 組')).toHaveLength(8));
+  await waitFor(() => expect(screen.getAllByText('0 / 0 組')).toHaveLength(MUSCLE_GROUPS.length));
   const other = { ...program, programId: 'other', sessions: program.sessions.slice(0, 1) };
   await repository.importProgram(other);
   view.rerender(<WeeklyProgressPanel program={other} selectedDate="2026-10-06" service={service} refreshToken={1} />);

@@ -152,4 +152,167 @@ describe('Cloudflare Worker API with Access JWT and SQLite', () => {
     expect((await call(recordPath, 'PUT', { expectedRevision: 1, data: stale })).status).toBe(409);
     expect(sqlite.prepare('SELECT count(*) AS total FROM daily_records').get()).toMatchObject({ total: 1 });
   });
+
+  it('stores and restores programs and daily records with calves, glutes, and adductors', async () => {
+    const { call } = setup();
+    const expandedProgram: Program = {
+      schemaVersion: 1,
+      programId: 'gpp-expanded',
+      name: '十一肌群雲端驗證',
+      goal: '驗證新肌群儲存與還原',
+      startDate: '2026-10-25',
+      endDate: '2026-10-25',
+      sessions: [{
+        sessionId: 's1',
+        date: '2026-10-25',
+        title: '下肢訓練',
+        exercises: [
+          { exerciseId: 'e1', exerciseKey: 'calf', name: '站姿單腳提踵', primaryMuscle: 'calves', plannedGroups: [{ sets: 3, reps: 12, weightKg: 10 }] },
+          { exerciseId: 'e2', exerciseKey: 'glute', name: '單腳臀推', primaryMuscle: 'glutes', plannedGroups: [{ sets: 3, reps: 10, weightKg: 20 }] },
+          { exerciseId: 'e3', exerciseKey: 'adductor', name: '短槓桿哥本哈根棒式', primaryMuscle: 'adductors', plannedGroups: [{ sets: 3, reps: 8, weightKg: 0 }] },
+        ],
+      }],
+    };
+    const expandedRecord: DailyRecord = {
+      programId: 'gpp-expanded',
+      date: '2026-10-25',
+      exercises: projectPlannedExercises(expandedProgram, '2026-10-25').map((item) => ({ ...item, completed: true })),
+      updatedAt: '2026-10-25T12:00:00.000Z',
+      localRevision: 1,
+      syncStatus: 'dirty',
+    };
+
+    expect((await call('/api/programs/gpp-expanded', 'PUT', { expectedRevision: null, data: expandedProgram })).status).toBe(200);
+    expect((await call('/api/records/gpp-expanded/2026-10-25', 'PUT', { expectedRevision: null, data: expandedRecord })).status).toBe(200);
+    const snap = await (await call('/api/snapshot', 'GET')).json();
+    expect(snap.programs[0].data.sessions[0].exercises.map((e: { primaryMuscle: string }) => e.primaryMuscle)).toEqual([
+      'calves', 'glutes', 'adductors',
+    ]);
+    expect(snap.records[0].data.exercises.map((e: { primaryMuscle: string }) => e.primaryMuscle)).toEqual([
+      'calves', 'glutes', 'adductors',
+    ]);
+  });
+
+  it('catches async request errors (400/413) and invalid muscles cleanly', async () => {
+    const { call } = setup();
+    const env: Env = {
+      DB: {
+        prepare() {
+          throw new Error('should not touch DB on malformed request');
+        },
+      },
+      ASSETS: { fetch: async () => new Response('site') },
+      TEAM_DOMAIN,
+      POLICY_AUD,
+    };
+    const worker = createWorker({
+      fetchImpl: async () => new Response(JSON.stringify({ keys: [publicJwk] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    });
+    const jwt = await issueJwt('owner@example.com');
+    const makePut = (path: string, rawBody: string, contentType = 'application/json') =>
+      worker.fetch(new Request(`https://sprintlog.example${path}`, {
+        method: 'PUT',
+        headers: {
+          Origin: 'https://sprintlog.example',
+          'Content-Type': contentType,
+          [ACCESS_JWT_HEADER]: jwt,
+        },
+        body: rawBody,
+      }), env);
+
+    const badJson = await makePut('/api/programs/test-cycle', '{invalid-json');
+    expect(badJson.status).toBe(400);
+    expect(await badJson.json()).toEqual({ error: 'JSON 格式錯誤' });
+
+    const missingFields = await makePut('/api/programs/test-cycle', JSON.stringify({ expectedRevision: null }));
+    expect(missingFields.status).toBe(400);
+    expect(await missingFields.json()).toEqual({ error: '缺少必要欄位' });
+
+    const oversized = await makePut('/api/programs/test-cycle', JSON.stringify({
+      expectedRevision: null,
+      data: 'x'.repeat(1_000_100),
+    }));
+    expect(oversized.status).toBe(413);
+    expect(await oversized.json()).toEqual({ error: '資料超過單筆大小限制' });
+
+    const invalidUri = await makePut('/api/programs/%E0%A4%A', JSON.stringify({ expectedRevision: null, data: program }));
+    expect(invalidUri.status).toBe(400);
+
+    const invalidMuscleProgram = {
+      ...program,
+      sessions: [{
+        ...program.sessions[0],
+        exercises: [{ ...program.sessions[0].exercises[0], primaryMuscle: 'invalid_muscle' }],
+      }],
+    };
+    expect((await call('/api/programs/test-cycle', 'PUT', { expectedRevision: null, data: invalidMuscleProgram })).status).toBe(400);
+
+    expect((await call('/api/programs/test-cycle', 'PUT', { expectedRevision: null, data: program })).status).toBe(200);
+    const invalidMuscleRecord = {
+      ...record,
+      exercises: [{ ...record.exercises[0], primaryMuscle: 'invalid_muscle' }],
+    };
+    expect((await call('/api/records/test-cycle/2026-10-25', 'PUT', { expectedRevision: null, data: invalidMuscleRecord })).status).toBe(400);
+  });
+
+  it('catches async D1 errors and returns a controlled 500 JSON without leaking SQL or sensitive details', async () => {
+    const failingDb = {
+      prepare() {
+        return {
+          bind() { return this; },
+          async first<T>(): Promise<T | null> {
+            throw new Error('D1_ERROR: SQLITE_BUSY SELECT program_json JSON 資料 FROM programs WHERE user_id = secret_token');
+          },
+          async all<T>(): Promise<{ results: T[] }> {
+            throw new Error('D1_ERROR: SQLITE_ERROR SELECT * FROM daily_records token=secret-jwt-value');
+          },
+          async run() {
+            throw new Error('D1_ERROR: disk I/O error on table programs');
+          },
+        };
+      },
+    };
+    const env: Env = {
+      DB: failingDb,
+      ASSETS: { fetch: async () => new Response('site') },
+      TEAM_DOMAIN,
+      POLICY_AUD,
+    };
+    const worker = createWorker({
+      fetchImpl: async () => new Response(JSON.stringify({ keys: [publicJwk] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    });
+    const jwt = await issueJwt('owner@example.com');
+
+    const snapRes = await worker.fetch(new Request('https://sprintlog.example/api/snapshot', {
+      method: 'GET',
+      headers: { [ACCESS_JWT_HEADER]: jwt },
+    }), env);
+    expect(snapRes.status).toBe(500);
+    const snapText = await snapRes.text();
+    expect(JSON.parse(snapText)).toEqual({ error: '伺服器暫時無法處理' });
+    expect(snapText).not.toContain('SQLITE');
+    expect(snapText).not.toContain('SELECT');
+    expect(snapText).not.toContain('secret-jwt-value');
+
+    const putRes = await worker.fetch(new Request('https://sprintlog.example/api/programs/test-cycle', {
+      method: 'PUT',
+      headers: {
+        Origin: 'https://sprintlog.example',
+        'Content-Type': 'application/json',
+        [ACCESS_JWT_HEADER]: jwt,
+      },
+      body: JSON.stringify({ expectedRevision: null, data: program }),
+    }), env);
+    expect(putRes.status).toBe(500);
+    const putText = await putRes.text();
+    expect(JSON.parse(putText)).toEqual({ error: '伺服器暫時無法處理' });
+    expect(putText).not.toContain('SQLITE');
+    expect(putText).not.toContain('secret_token');
+  });
 });
