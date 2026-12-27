@@ -48,7 +48,7 @@ export function DailyPanel({ program, service, onUnsavedChange, onDateChange, on
     <h2 id="daily-heading">當日課表</h2>
     <div className="date-navigation">
       <button type="button" className="subtle-button" onClick={() => navigate(addCalendarDays(date, -1))} aria-label="前一天">← 前一天</button>
-      <label>選擇日期<input type="date" value={date} onChange={(event: ChangeEvent<HTMLInputElement>) => navigate(event.target.value)} /></label>
+      <input type="date" className="date-input" aria-label="選擇日期" value={date} onChange={(event: ChangeEvent<HTMLInputElement>) => navigate(event.target.value)} />
       <button type="button" className="subtle-button" onClick={() => navigate(addCalendarDays(date, 1))} aria-label="後一天">後一天 →</button>
       <button type="button" className="subtle-button" onClick={() => navigate(toTaipeiDateOnly(new Date()))}>返回今天</button>
     </div>
@@ -157,26 +157,30 @@ type CardProps = Readonly<{
 function ExerciseCard({ exercise, busy, editing, onEdit, onCancel, onDirty, onSave, onCompletion, onRemove }: CardProps) {
   const editButton = useRef<HTMLButtonElement>(null);
   return <article className={`exercise-card${exercise.removedFromDay ? ' removed' : ''}`}>
-    <div className="exercise-top">
-      <label className="completion-check">
-        <input type="checkbox" aria-label={`${exercise.name}：${exercise.completed ? '已完成' : '未完成'}`}
-          checked={exercise.completed} disabled={busy || exercise.removedFromDay}
-          onChange={(event) => { void onCompletion(event.target.checked).catch(() => undefined); }} />
-        <span>{exercise.completed ? '已完成' : '未完成'}</span>
-      </label>
-      <div className="exercise-title"><strong>{exercise.name}</strong><span>{MUSCLE_LABELS[exercise.primaryMuscle]}</span></div>
-    </div>
-    {exercise.removedFromDay ? <p className="muted">已從當日移除，原課表仍保留。</p> :
-      <ul className="group-summary">{exercise.actualGroups.map((group, index) => <li key={index}>
-        {group.weightKg} kg × {group.reps} 次 × {group.sets} 組
-      </li>)}</ul>}
-    <div className="button-row">
-      <button ref={editButton} type="button" className="subtle-button" onClick={onEdit}>編輯 {exercise.name}</button>
-      <button type="button" className="subtle-button" disabled={busy}
-        aria-label={`${exercise.name}：${exercise.removedFromDay ? '恢復當日動作' : exercise.source === 'custom' ? '刪除自訂動作' : '從當日移除'}`}
-        onClick={() => { void onRemove().catch(() => undefined); }}>
-        {exercise.removedFromDay ? '恢復當日動作' : exercise.source === 'custom' ? '刪除自訂動作' : '從當日移除'}
-      </button>
+    <div className="exercise-row">
+      <div className="exercise-info">
+        <div className="exercise-top">
+          <label className="completion-check">
+            <input type="checkbox" aria-label={`${exercise.name}：${exercise.completed ? '已完成' : '未完成'}`}
+              checked={exercise.completed} disabled={busy || exercise.removedFromDay}
+              onChange={(event) => { void onCompletion(event.target.checked).catch(() => undefined); }} />
+            <span>{exercise.completed ? '已完成' : '未完成'}</span>
+          </label>
+          <div className="exercise-title"><strong>{exercise.name}</strong><span>{MUSCLE_LABELS[exercise.primaryMuscle]}</span></div>
+        </div>
+        {exercise.removedFromDay ? <p className="muted exercise-status">已從當日移除，原課表仍保留。</p> :
+          <ul className="group-summary">{exercise.actualGroups.map((group, index) => <li key={index}>
+            {group.weightKg} kg × {group.reps} 次 × {group.sets} 組
+          </li>)}</ul>}
+      </div>
+      <div className="button-row exercise-actions">
+        <button ref={editButton} type="button" className="subtle-button" onClick={onEdit}>編輯 {exercise.name}</button>
+        <button type="button" className="subtle-button" disabled={busy}
+          aria-label={`${exercise.name}：${exercise.removedFromDay ? '恢復當日動作' : exercise.source === 'custom' ? '刪除自訂動作' : '從當日移除'}`}
+          onClick={() => { void onRemove().catch(() => undefined); }}>
+          {exercise.removedFromDay ? '恢復當日動作' : exercise.source === 'custom' ? '刪除自訂動作' : '從當日移除'}
+        </button>
+      </div>
     </div>
     {editing && <ExerciseForm exercise={exercise} saving={busy} onDirty={onDirty} onSave={(input) => onSave(input)}
       onCancel={() => { onCancel(); queueMicrotask(() => editButton.current?.focus()); }} />}

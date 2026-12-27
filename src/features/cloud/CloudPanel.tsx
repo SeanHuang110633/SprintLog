@@ -11,9 +11,10 @@ type Props = Readonly<{
   backup: BackupService;
   refreshToken?: number;
   onRestored?: () => Promise<void>;
+  embedded?: boolean;
 }>;
 
-export function CloudPanel({ repository, backup, refreshToken, onRestored }: Props) {
+export function CloudPanel({ repository, backup, refreshToken, onRestored, embedded = false }: Props) {
   const api = useMemo(() => new CloudApi(), []);
   const service = useMemo(() => new CloudService(repository, backup, api), [repository, backup, api]);
   const [online, setOnline] = useState(() => navigator.onLine);
@@ -96,19 +97,21 @@ export function CloudPanel({ repository, backup, refreshToken, onRestored }: Pro
     finally { setBusy(false); }
   }
 
-  return <section className="panel" aria-labelledby="cloud-heading">
-    <h2 id="cloud-heading">私人雲端同步</h2>
+  const content = <>
+    {embedded ? <h3 id="cloud-heading">私人雲端同步</h3> : <h2 id="cloud-heading">私人雲端同步</h2>}
     <p className="card-copy">訓練先儲存在這台裝置。通過 Cloudflare Access 後，可手動同步到私人資料庫，並在其他裝置預覽還原。</p>
     <div className="button-row">
-      <button type="button" onClick={() => { void verify(); }} disabled={busy || !online}>檢查雲端連接</button>
       <button type="button" onClick={() => { void sync(); }} disabled={busy || !online}>同步訓練紀錄</button>
-      <button type="button" onClick={() => { void previewCloud(); }} disabled={busy || !online}>預覽雲端還原</button>
+      <button type="button" className="subtle-button" onClick={() => { void verify(); }} disabled={busy || !online}>檢查雲端連接</button>
+      <button type="button" className="subtle-button" onClick={() => { void previewCloud(); }} disabled={busy || !online}>預覽雲端還原</button>
     </div>
-    {userId && <p className="muted">已登入：{userId}</p>}
-    <p className="muted">本機待同步：{pendingCount === null ? '連線後檢查' : `${pendingCount} 項`}。雲端衝突會停止覆寫。</p>
+    <div className="status-meta">
+      {userId && <p className="muted">已登入：{userId}</p>}
+      <p className="muted">本機待同步：{pendingCount === null ? '連線後檢查' : `${pendingCount} 項`}。雲端衝突會停止覆寫。</p>
+    </div>
     {!online && <p role="status" className="notice">目前離線。本機紀錄仍可編輯，連線後再同步。</p>}
     {preview && <div className="restore-preview">
-      <h3>雲端還原預覽</h3>
+      <h4>雲端還原預覽</h4>
       <p className="muted">採用雲端會覆蓋對應本機項目，套用前保留快照；保留本機會在下次同步寫入雲端。</p>
       {preview.backup.items.map((item) => <label className="restore-item" key={item.key}>
         <span>{item.kind === 'program' ? '週期' : '日期'}：{item.label}（{item.contentConflict ? '原定課表不同，需新 ID' : item.status === 'new' ? '本機沒有' : item.status === 'identical' ? '內容相同' : '內容不同'}）</span>
@@ -126,5 +129,8 @@ export function CloudPanel({ repository, backup, refreshToken, onRestored }: Pro
     </div>}
     {error && <p role="alert" className="error-box">{error}</p>}
     {message && <p role="status" className="success-box">{message}</p>}
-  </section>;
+  </>;
+
+  if (embedded) return <div className="data-sync-section" aria-labelledby="cloud-heading">{content}</div>;
+  return <section className="panel" aria-labelledby="cloud-heading">{content}</section>;
 }

@@ -148,3 +148,16 @@ it('allows selecting newly added muscle groups (calves, glutes, adductors) in cu
   const saved = await repository.getDailyRecord(program.programId, today);
   expect(saved?.exercises.at(-1)).toMatchObject({ name: '短槓桿哥本哈根棒式', primaryMuscle: 'adductors', source: 'custom' });
 });
+
+it('hides visible date label while preserving aria-label and places card actions in side column', async () => {
+  const { container } = await showPanel();
+  expect(screen.queryByText('選擇日期')).not.toBeInTheDocument();
+  expect(screen.getByLabelText('選擇日期')).toHaveValue(today);
+
+  const row = container.querySelector('.exercise-card .exercise-row');
+  expect(row).not.toBeNull();
+  const actions = row?.querySelector('.exercise-actions');
+  expect(actions).not.toBeNull();
+  expect(within(actions as HTMLElement).getByRole('button', { name: '編輯 深蹲' })).toBeInTheDocument();
+  expect(within(actions as HTMLElement).getByRole('button', { name: '深蹲：從當日移除' })).toBeInTheDocument();
+});

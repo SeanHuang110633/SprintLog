@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import type { ChangeEvent } from 'react';
 import type { BackupPreview, BackupService } from './service';
 
-type Props = Readonly<{ service: BackupService; onImported: () => Promise<void>; beforeImport?: () => boolean }>;
+type Props = Readonly<{ service: BackupService; onImported: () => Promise<void>; beforeImport?: () => boolean; embedded?: boolean }>;
 
 function downloadJson(name: string, json: string) {
   const url = URL.createObjectURL(new Blob([json], { type: 'application/json' }));
@@ -13,7 +13,7 @@ function downloadJson(name: string, json: string) {
   setTimeout(() => URL.revokeObjectURL(url), 0);
 }
 
-export function BackupPanel({ service, onImported, beforeImport }: Props) {
+export function BackupPanel({ service, onImported, beforeImport, embedded = false }: Props) {
   const [text, setText] = useState('');
   const [preview, setPreview] = useState<BackupPreview | null>(null);
   const [selected, setSelected] = useState<readonly string[]>([]);
@@ -97,10 +97,12 @@ export function BackupPanel({ service, onImported, beforeImport }: Props) {
     }
   }
 
-  return <section className="panel" aria-labelledby="backup-heading">
-    <h2 id="backup-heading">本機備份</h2>
+  const content = <>
+    {embedded ? <h3 id="backup-heading">本機備份</h3> : <h2 id="backup-heading">本機備份</h2>}
     <p className="card-copy">匯出週期與每日紀錄的 JSON。匯入前會逐筆預覽；套用前另存一份目前本機資料快照。</p>
-    <button type="button" onClick={exportBackup} disabled={busy}>下載目前備份</button>
+    <div className="button-row">
+      <button type="button" className={embedded ? 'subtle-button' : undefined} onClick={exportBackup} disabled={busy}>下載目前備份</button>
+    </div>
     <details className="import-details">
       <summary>匯入備份</summary>
       <div className="form-grid">
@@ -130,5 +132,8 @@ export function BackupPanel({ service, onImported, beforeImport }: Props) {
         <button type="button" className="subtle-button" onClick={() => { void downloadCheckpoint(item.backupId); }}>下載匯入前快照</button>
       </div>)}
     </details>}
-  </section>;
+  </>;
+
+  if (embedded) return <div className="data-sync-section" aria-labelledby="backup-heading">{content}</div>;
+  return <section className="panel" aria-labelledby="backup-heading">{content}</section>;
 }
