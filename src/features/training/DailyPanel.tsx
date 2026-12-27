@@ -172,6 +172,7 @@ function ExerciseCard({ exercise, busy, editing, onEdit, onCancel, onDirty, onSa
           <ul className="group-summary">{exercise.actualGroups.map((group, index) => <li key={index}>
             {group.weightKg} kg × {group.reps} 次 × {group.sets} 組
           </li>)}</ul>}
+        {exercise.note && <p className="exercise-note">{exercise.note}</p>}
       </div>
       <div className="button-row exercise-actions">
         <button ref={editButton} type="button" className="subtle-button" onClick={onEdit}>編輯 {exercise.name}</button>

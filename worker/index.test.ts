@@ -315,4 +315,23 @@ describe('Cloudflare Worker API with Access JWT and SQLite', () => {
     expect(putText).not.toContain('SQLITE');
     expect(putText).not.toContain('secret_token');
   });
+
+  it('persists and returns daily records containing per-exercise notes', async () => {
+    const { call } = setup();
+    expect((await call('/api/programs/test-cycle', 'PUT', { expectedRevision: null, data: program })).status).toBe(200);
+    const notedRecord: DailyRecord = {
+      ...record,
+      exercises: record.exercises.map((item) => ({ ...item, note: '重心穩定，下次可加 2.5 kg' })),
+    };
+    const put = await call('/api/records/test-cycle/2026-10-25', 'PUT', { expectedRevision: null, data: notedRecord });
+    expect(put.status).toBe(200);
+    const snap = await (await call('/api/snapshot')).json();
+    expect(snap.records[0].data.exercises[0].note).toBe('重心穩定，下次可加 2.5 kg');
+
+    const overlongRecord: DailyRecord = {
+      ...record,
+      exercises: record.exercises.map((item) => ({ ...item, note: 'x'.repeat(501) })),
+    };
+    expect((await call('/api/records/test-cycle/2026-10-25', 'PUT', { expectedRevision: 1, data: overlongRecord })).status).toBe(400);
+  });
 });

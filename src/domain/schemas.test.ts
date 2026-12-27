@@ -200,6 +200,26 @@ describe('program JSON validation', () => {
     expect(result.success).toBe(true);
     if (result.success) expect(result.data.sessions[0].exercises).toHaveLength(5);
   });
+
+  it('supports optional exercise note up to 500 chars and rejects over-length or non-string notes', () => {
+    const withNote = {
+      ...program,
+      sessions: [{ ...firstSession, exercises: [{ ...squat, note: '保持核心收緊，下蹲控制速度' }] }],
+    };
+    const valid = validateProgram(withNote);
+    expect(valid.success).toBe(true);
+    if (valid.success) expect(valid.data.sessions[0].exercises[0].note).toBe('保持核心收緊，下蹲控制速度');
+
+    expect(errorsFor({
+      ...program,
+      sessions: [{ ...firstSession, exercises: [{ ...squat, note: 'a'.repeat(501) }] }],
+    })).toEqual(expect.arrayContaining([expect.objectContaining({ path: '$.sessions[0].exercises[0].note' })]));
+
+    expect(errorsFor({
+      ...program,
+      sessions: [{ ...firstSession, exercises: [{ ...squat, note: 123 }] }],
+    })).toEqual(expect.arrayContaining([expect.objectContaining({ path: '$.sessions[0].exercises[0].note' })]));
+  });
 });
 
 describe('program identity and metadata', () => {

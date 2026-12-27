@@ -20,6 +20,7 @@ export function ExerciseForm({ exercise, saving, onSave, onCancel, onDirty }: Pr
   const [groups, setGroups] = useState<GroupInput[]>(exercise?.actualGroups.map((group) => ({
     sets: String(group.sets), reps: String(group.reps), weightKg: String(group.weightKg),
   })) ?? [{ sets: '1', reps: '8', weightKg: '0' }]);
+  const [note, setNote] = useState(exercise?.note ?? '');
   const [error, setError] = useState<string | null>(null);
   const firstInput = useRef<HTMLInputElement>(null);
   useEffect(() => { firstInput.current?.focus(); }, []);
@@ -36,12 +37,16 @@ export function ExerciseForm({ exercise, saving, onSave, onCancel, onDirty }: Pr
       if (groups.some((group) => Object.values(group).some((value) => value.trim() === ''))) {
         throw new Error('組數、次數與重量都必須填寫');
       }
+      if (note.trim().length > 500) {
+        throw new Error('備註不可超過 500 字');
+      }
       await onSave({
         name,
         primaryMuscle: muscle,
         actualGroups: groups.map((group) => ({
           sets: Number(group.sets), reps: Number(group.reps), weightKg: Number(group.weightKg),
         })),
+        note,
       }, exerciseKey);
       setError(null);
     } catch (reason) {
@@ -65,6 +70,10 @@ export function ExerciseForm({ exercise, saving, onSave, onCancel, onDirty }: Pr
         <button type="button" className="subtle-button" onClick={() => { setGroups((current) => current.filter((_, position) => position !== index)); onDirty(); }}>移除這組</button>
       </div>)}
       <button type="button" className="subtle-button" onClick={() => { setGroups((current) => [...current, { sets: '1', reps: '8', weightKg: '0' }]); onDirty(); }}>新增重量組別</button>
+    </div>
+    <div className="form-grid note-field">
+      <label>備註（選填）<textarea rows={2} maxLength={500} placeholder="例如：手感、RPE、技術提醒或組間休息"
+        value={note} onChange={(event) => { setNote(event.target.value); onDirty(); }} /></label>
     </div>
     {error && <p role="alert" className="error-box">{error}</p>}
     <div className="button-row">

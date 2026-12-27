@@ -8,12 +8,14 @@ const exerciseEditSchema = z.strictObject({
   name: z.string().trim().min(1),
   primaryMuscle: z.enum(MUSCLE_GROUPS),
   actualGroups: z.array(setGroupSchema),
+  note: z.string().trim().max(500, '備註不可超過 500 字').optional(),
 });
 
 export type ExerciseEdit = Readonly<{
   name: string;
   primaryMuscle: MuscleGroup;
   actualGroups: readonly SetGroup[];
+  note?: string;
 }>;
 
 function editExercise(
@@ -60,15 +62,20 @@ export class TrainingService {
   }
 
   editExercise(programId: string, date: DateOnly, instanceId: string, input: ExerciseEdit) {
-    const edit = exerciseEditSchema.parse(input);
+    const { note, ...edit } = exerciseEditSchema.parse(input);
     return this.repository.updateDailyRecord(programId, date, (exercises) => editExercise(
       exercises,
       instanceId,
-      (exercise) => ({
-        ...exercise,
-        ...edit,
-        completed: edit.actualGroups.length === 0 ? false : exercise.completed,
-      }),
+      (exercise) => {
+        const rest = { ...exercise };
+        delete rest.note;
+        return {
+          ...rest,
+          ...edit,
+          completed: edit.actualGroups.length === 0 ? false : exercise.completed,
+          ...(note ? { note } : {}),
+        };
+      },
     ));
   }
 
@@ -82,11 +89,11 @@ export class TrainingService {
 
   addCustomExercise(programId: string, date: DateOnly, exerciseKey: string, input: ExerciseEdit) {
     if (!exerciseKey.trim()) throw new Error('動作種類 ID 不可空白');
-    const edit = exerciseEditSchema.parse(input);
+    const { note, ...edit } = exerciseEditSchema.parse(input);
     const instanceId = `custom:${crypto.randomUUID()}`;
     return this.repository.updateDailyRecord(programId, date, (exercises) => [
       ...exercises,
-      { instanceId, source: 'custom', exerciseKey, ...edit, completed: false },
+      { instanceId, source: 'custom', exerciseKey, ...edit, completed: false, ...(note ? { note } : {}) },
     ]);
   }
 

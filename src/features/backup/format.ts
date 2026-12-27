@@ -28,6 +28,7 @@ const exerciseSchema = z.strictObject({
   actualGroups: z.array(setGroupSchema),
   completed: z.boolean(),
   removedFromDay: z.boolean().optional(),
+  note: z.string().max(500, '備註不可超過 500 字').optional(),
 });
 const recordSchema = z.strictObject({
   programId: nonBlank,

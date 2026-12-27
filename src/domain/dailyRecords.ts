@@ -5,13 +5,17 @@ import type { DailyExerciseRecord, DateOnly, Program } from './types';
 export function projectPlannedExercises(program: Program, date: DateOnly): DailyExerciseRecord[] {
   return program.sessions
     .filter((session) => session.date === date)
-    .flatMap((session) => session.exercises.map((exercise) => ({
-      instanceId: plannedInstanceId(session.sessionId, exercise.exerciseId),
-      source: 'planned' as const,
-      exerciseKey: exercise.exerciseKey,
-      name: exercise.name,
-      primaryMuscle: exercise.primaryMuscle,
-      actualGroups: exercise.plannedGroups.map((group) => ({ ...group })),
-      completed: false,
-    })));
+    .flatMap((session) => session.exercises.map((exercise) => {
+      const note = exercise.note?.trim();
+      return {
+        instanceId: plannedInstanceId(session.sessionId, exercise.exerciseId),
+        source: 'planned' as const,
+        exerciseKey: exercise.exerciseKey,
+        name: exercise.name,
+        primaryMuscle: exercise.primaryMuscle,
+        actualGroups: exercise.plannedGroups.map((group) => ({ ...group })),
+        completed: false,
+        ...(note ? { note } : {}),
+      };
+    }));
 }

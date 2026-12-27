@@ -51,6 +51,7 @@ it('round trips programs and full snapshots, keeps a pre-import checkpoint, and 
     name: '修改深蹲', primaryMuscle: 'hamstrings', actualGroups: [
       { sets: 2, reps: 8, weightKg: 80 }, { sets: 1, reps: 6, weightKg: 85 },
     ],
+    note: '最後一組 RPE 8.5',
   });
   const record = await training.setExerciseCompletion(program.programId, date, id, true);
   await sourceRepo.setSyncStatusIfRevision(program.programId, date, record.localRevision, 'synced');

@@ -41,6 +41,7 @@ export type PlannedExercise = Readonly<{
   name: string;
   primaryMuscle: MuscleGroup;
   plannedGroups: readonly SetGroup[];
+  note?: string;
 }>;
 
 export type PlannedSession = Readonly<{
@@ -69,6 +70,7 @@ export type DailyExerciseRecord = Readonly<{
   actualGroups: readonly SetGroup[];
   completed: boolean;
   removedFromDay?: boolean;
+  note?: string;
 }>;
 
 export type SyncStatus =

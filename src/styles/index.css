@@ -368,6 +368,19 @@ h2 {
 
 .exercise-status { margin: 8px 0 0; }
 
+.exercise-note {
+  margin: 8px 0 0;
+  padding: 2px 0 2px 10px;
+  border-left: 2px solid var(--border-strong);
+  color: var(--text-secondary);
+  font-size: 13px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.note-field { margin: 14px 0 0; }
+
 .button-row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
 .exercise-actions { margin-top: 0; flex-shrink: 0; justify-content: flex-end; }
 

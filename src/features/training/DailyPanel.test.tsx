@@ -161,3 +161,42 @@ it('hides visible date label while preserving aria-label and places card actions
   expect(within(actions as HTMLElement).getByRole('button', { name: '編輯 深蹲' })).toBeInTheDocument();
   expect(within(actions as HTMLElement).getByRole('button', { name: '深蹲：從當日移除' })).toBeInTheDocument();
 });
+
+it('saves, displays, updates, and clears per-exercise notes on planned and custom exercises', async () => {
+  const view = await showPanel();
+  expect(view.container.querySelector('.exercise-note')).toBeNull();
+
+  // Add note on planned exercise
+  fireEvent.click(screen.getByRole('button', { name: '編輯 深蹲' }));
+  let form = screen.getByRole('form', { name: '編輯 深蹲' });
+  fireEvent.change(within(form).getByLabelText('備註（選填）'), { target: { value: '  RPE 8\n第三組速度稍慢  ' } });
+  fireEvent.submit(form);
+  await waitFor(() => expect(view.container.querySelector('.exercise-note')).toHaveTextContent('RPE 8 第三組速度稍慢'));
+
+  // Persist across remount
+  view.unmount();
+  const remounted = await showPanel();
+  expect(remounted.container.querySelector('.exercise-note')).toHaveTextContent('RPE 8 第三組速度稍慢');
+  expect((await repository.getDailyRecord(program.programId, today))?.exercises[0].note).toBe('RPE 8\n第三組速度稍慢');
+
+  // Clear note -> omits note field and hides note block
+  fireEvent.click(screen.getByRole('button', { name: '編輯 深蹲' }));
+  form = screen.getByRole('form', { name: '編輯 深蹲' });
+  fireEvent.change(within(form).getByLabelText('備註（選填）'), { target: { value: '   ' } });
+  fireEvent.submit(form);
+  await waitFor(() => expect(remounted.container.querySelector('.exercise-note')).toBeNull());
+  const cleared = (await repository.getDailyRecord(program.programId, today))?.exercises[0];
+  expect(cleared && 'note' in cleared).toBe(false);
+
+  // Add custom exercise with note
+  fireEvent.click(screen.getByRole('button', { name: '新增當日自訂動作' }));
+  const customForm = screen.getByRole('form', { name: '新增自訂動作' });
+  fireEvent.change(within(customForm).getByLabelText('動作名稱'), { target: { value: '農夫走路' } });
+  fireEvent.change(within(customForm).getByLabelText('動作種類 ID'), { target: { value: 'farmers_walk' } });
+  fireEvent.change(within(customForm).getByLabelText('組數'), { target: { value: '3' } });
+  fireEvent.change(within(customForm).getByLabelText('重量 kg'), { target: { value: '24' } });
+  fireEvent.change(within(customForm).getByLabelText('備註（選填）'), { target: { value: '單趟 30 公尺' } });
+  fireEvent.submit(customForm);
+  await waitFor(() => expect(screen.getByText('單趟 30 公尺')).toBeInTheDocument());
+  expect((await repository.getDailyRecord(program.programId, today))?.exercises.at(-1)?.note).toBe('單趟 30 公尺');
+});
