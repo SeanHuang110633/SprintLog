@@ -91,15 +91,144 @@ export const runningPlannedGroupSchema = z.looseObject({
   }
 });
 
-const runningSourceActualSchema = z.looseObject({
+const runningSourceActualSegmentSchema = z.looseObject({
+  distanceM: finiteNonNegative('實跑分段距離'),
+  timeSec: finiteNonNegative('實跑分段秒數').nullable().optional(),
+  restAfterSec: restValueSchema('實跑段休').optional(),
+  completed: z.boolean({ error: '分段完成狀態必須是布林值' }).optional(),
+  notes: z.string({ error: '實跑分段備註必須是字串' }).max(500, '備註不可超過 500 字').optional(),
+});
+
+const runningSourceActualSegmentRepSchema = z.looseObject({
+  setIndex: z.number({ error: '組次必須是數字' }).int('組次必須是整數').positive('組次必須大於 0').optional(),
+  repIndex: z.number({ error: '趟次必須是數字' }).int('趟次必須是整數').positive('趟次必須大於 0').optional(),
+  restSec: restValueSchema('實跑組／趟休').optional(),
+  skipped: z.boolean({ error: '未跑標記必須是布林值' }).optional(),
+  segments: z.array(runningSourceActualSegmentSchema, { error: '分段實績必須是陣列' }).min(1, '分段實績至少需一段'),
+  notes: z.string({ error: '備註必須是字串' }).max(500, '備註不可超過 500 字').optional(),
+});
+
+function validateActualCounts(
+  actual: {
+    sets?: number;
+    reps?: number;
+    timesSec?: readonly (number | null)[];
+    segmentReps?: readonly unknown[];
+  },
+  context: z.RefinementCtx,
+) {
+  if (actual.timesSec !== undefined && actual.segmentReps !== undefined) {
+    context.addIssue({
+      code: 'custom',
+      path: ['timesSec'],
+      message: '同一動作實績不可同時填寫 timesSec 與 segmentReps，請擇一使用',
+    });
+    return;
+  }
+  if (actual.timesSec !== undefined) {
+    if (actual.reps !== undefined) {
+      const expected = (actual.sets ?? 1) * actual.reps;
+      if (actual.timesSec.length !== expected) {
+        context.addIssue({
+          code: 'custom',
+          path: ['timesSec'],
+          message: `實跑秒數陣列長度（${actual.timesSec.length}）必須等於組數 × 趟數（${expected}）`,
+        });
+      }
+    } else if (actual.sets !== undefined) {
+      if (actual.timesSec.length === 0 || actual.timesSec.length % actual.sets !== 0) {
+        context.addIssue({
+          code: 'custom',
+          path: ['timesSec'],
+          message: `實跑秒數陣列長度（${actual.timesSec.length}）必須可被組數（${actual.sets}）整除且不為空`,
+        });
+      }
+    }
+  }
+  if (actual.segmentReps !== undefined) {
+    if (actual.sets !== undefined && actual.reps !== undefined) {
+      const expected = actual.sets * actual.reps;
+      if (actual.segmentReps.length !== expected) {
+        context.addIssue({
+          code: 'custom',
+          path: ['segmentReps'],
+          message: `分段實績陣列長度（${actual.segmentReps.length}）必須等於組數 × 趟數（${expected}）`,
+        });
+      }
+    } else if (actual.sets !== undefined && actual.segmentReps.length % actual.sets !== 0) {
+      context.addIssue({
+        code: 'custom',
+        path: ['segmentReps'],
+        message: `分段實績陣列長度（${actual.segmentReps.length}）必須可被組數（${actual.sets}）整除`,
+      });
+    } else if (actual.reps !== undefined && actual.segmentReps.length !== actual.reps) {
+      context.addIssue({
+        code: 'custom',
+        path: ['segmentReps'],
+        message: `分段實績陣列長度（${actual.segmentReps.length}）必須等於趟數（${actual.reps}）`,
+      });
+    }
+  }
+}
+
+export const runningSourceActualExerciseSchema = z.looseObject({
+  exerciseId: nonBlank('實跑動作 ID'),
   distanceM: numberOrRangeSchema('實跑距離').optional(),
   sets: z.number({ error: '實跑組數必須是數字' }).int('實跑組數必須是整數').positive('實跑組數必須大於 0').optional(),
   reps: z.number({ error: '實跑趟數必須是數字' }).int('實跑趟數必須是整數').positive('實跑趟數必須大於 0').optional(),
-  timesSec: z.array(finiteNonNegative('實跑秒數'), { error: '實跑秒數必須是數字陣列' }).optional(),
+  timesSec: z.array(finiteNonNegative('實跑秒數').nullable(), { error: '實跑秒數必須是數字或 null 陣列' }).optional(),
   repRestSec: restValueSchema('實跑趟休').optional(),
   setRestSec: restValueSchema('實跑組休').optional(),
   recovery: restValueSchema('實跑恢復').optional(),
+  segmentReps: z.array(runningSourceActualSegmentRepSchema, { error: '分段實績必須是陣列' }).min(1, '分段實績不可為空').optional(),
+  completed: z.boolean({ error: '完成狀態必須是布林值' }).optional(),
   notes: z.string({ error: '實跑備註必須是字串' }).max(1000, '實跑備註不可超過 1000 字').optional(),
+}).superRefine((item, context) => {
+  validateActualCounts(item, context);
+});
+
+export const runningSourceActualSchema = z.looseObject({
+  exerciseId: nonBlank('實跑動作 ID').optional(),
+  distanceM: numberOrRangeSchema('實跑距離').optional(),
+  sets: z.number({ error: '實跑組數必須是數字' }).int('實跑組數必須是整數').positive('實跑組數必須大於 0').optional(),
+  reps: z.number({ error: '實跑趟數必須是數字' }).int('實跑趟數必須是整數').positive('實跑趟數必須大於 0').optional(),
+  timesSec: z.array(finiteNonNegative('實跑秒數').nullable(), { error: '實跑秒數必須是數字或 null 陣列' }).optional(),
+  repRestSec: restValueSchema('實跑趟休').optional(),
+  setRestSec: restValueSchema('實跑組休').optional(),
+  recovery: restValueSchema('實跑恢復').optional(),
+  segmentReps: z.array(runningSourceActualSegmentRepSchema, { error: '分段實績必須是陣列' }).min(1, '分段實績不可為空').optional(),
+  exercises: z.array(runningSourceActualExerciseSchema, { error: '各動作實績必須是陣列' }).min(1, '各動作實績陣列不可為空').optional(),
+  status: z.enum(['in_progress', 'completed'], { error: '課次實績狀態僅支援 in_progress 或 completed' }).optional(),
+  notes: z.string({ error: '實跑備註必須是字串' }).max(1000, '實跑備註不可超過 1000 字').optional(),
+}).superRefine((actual, context) => {
+  validateActualCounts(actual, context);
+  if (actual.exercises) {
+    if (
+      actual.exerciseId !== undefined
+      || actual.distanceM !== undefined
+      || actual.sets !== undefined
+      || actual.reps !== undefined
+      || actual.timesSec !== undefined
+      || actual.segmentReps !== undefined
+    ) {
+      context.addIssue({
+        code: 'custom',
+        path: ['exercises'],
+        message: '使用 actual.exercises 時不可同時在頂層填寫單動作實績欄位',
+      });
+    }
+    const seenIds = new Set<string>();
+    actual.exercises.forEach((entry, idx) => {
+      if (seenIds.has(entry.exerciseId)) {
+        context.addIssue({
+          code: 'custom',
+          path: ['exercises', idx, 'exerciseId'],
+          message: '同一堂課的 actual.exercises 不可重複指定相同 exerciseId',
+        });
+      }
+      seenIds.add(entry.exerciseId);
+    });
+  }
 });
 
 const runningPlannedExerciseSchema = z.looseObject({
@@ -134,6 +263,7 @@ const runningPlannedSessionSchema = z.looseObject({
   category: nonBlank('跑課分類').optional(),
   maxDurationMin: z.number({ error: '時長上限必須是數字' }).finite('時長上限必須是有限數字').positive('時長上限必須大於 0').optional(),
   mainDistanceM: finiteNonNegative('宣告主跑量').optional(),
+  mainDistanceSource: z.enum(['computed', 'declared'], { error: '跑量來源僅支援 computed 或 declared' }).optional(),
   actual: runningSourceActualSchema.optional(),
   exercises: z.array(runningPlannedExerciseSchema, { error: '動作必須是陣列' }),
 });

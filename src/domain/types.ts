@@ -125,14 +125,51 @@ export type RunningPlannedExercise = Readonly<{
   notes?: string;
 }>;
 
-export type RunningSourceActual = Readonly<{
-  distanceM?: NumberOrRange;
+export type MainDistanceSource = 'computed' | 'declared';
+
+export type RunningSourceActualSegment = Readonly<{
+  distanceM: number;
+  timeSec?: number | null;
+  restAfterSec?: RestValue;
+  completed?: boolean;
+  notes?: string;
+}>;
+
+export type RunningSourceActualSegmentRep = Readonly<{
+  setIndex?: number;
+  repIndex?: number;
+  restSec?: RestValue;
+  skipped?: boolean;
+  segments: readonly RunningSourceActualSegment[];
+  notes?: string;
+}>;
+
+export type RunningSourceActualExercise = Readonly<{
+  exerciseId: string;
   sets?: number;
   reps?: number;
-  timesSec?: readonly number[];
+  distanceM?: NumberOrRange;
+  timesSec?: readonly (number | null)[];
   repRestSec?: RestValue;
   setRestSec?: RestValue;
   recovery?: RestValue;
+  segmentReps?: readonly RunningSourceActualSegmentRep[];
+  completed?: boolean;
+  notes?: string;
+}>;
+
+export type RunningSourceActual = Readonly<{
+  exerciseId?: string;
+  distanceM?: NumberOrRange;
+  sets?: number;
+  reps?: number;
+  timesSec?: readonly (number | null)[];
+  repRestSec?: RestValue;
+  setRestSec?: RestValue;
+  recovery?: RestValue;
+  segmentReps?: readonly RunningSourceActualSegmentRep[];
+  exercises?: readonly RunningSourceActualExercise[];
+  status?: 'in_progress' | 'completed';
   notes?: string;
 }>;
 
@@ -143,6 +180,7 @@ export type RunningPlannedSession = Readonly<{
   category?: string;
   maxDurationMin?: number;
   mainDistanceM?: number;
+  mainDistanceSource?: MainDistanceSource;
   actual?: RunningSourceActual;
   exercises: readonly RunningPlannedExercise[];
 }>;
@@ -238,9 +276,11 @@ export type RunningSessionRecord = Readonly<{
   category?: string;
   status: 'in_progress' | 'completed';
   plannedMainDistanceM?: number | null;
+  plannedMainDistanceSource?: MainDistanceSource;
   exercises: readonly RunningExerciseRecord[];
   rawActual?: RunningSourceActual;
   rawActualMatchesPlan?: boolean;
+  rawActualUnmappedReason?: string;
   note?: string;
   updatedAt: string;
 }>;

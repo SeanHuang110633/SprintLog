@@ -47,7 +47,7 @@ export function ProgramPanel({
   const [cycleMode, setCycleMode] = useState<'join_existing' | 'create_new'>('create_new');
   const [targetCycleId, setTargetCycleId] = useState('');
   const [importSourceActuals, setImportSourceActuals] = useState(true);
-  const [resolveActualConflict, setResolveActualConflict] = useState<'keep_existing' | 'overwrite'>('keep_existing');
+  const [overwriteActualIds, setOverwriteActualIds] = useState<readonly string[]>([]);
   const [mainDistanceChoices, setMainDistanceChoices] = useState<Record<string, 'computed' | 'declared'>>({});
   const [errors, setErrors] = useState<readonly string[]>([]);
   const [message, setMessage] = useState('');
@@ -104,9 +104,9 @@ export function ProgramPanel({
         setTargetCycleId(nextPreview.cycleCandidates[0]?.cycleId ?? '');
       }
       setImportSourceActuals(true);
-      setResolveActualConflict('keep_existing');
+      setOverwriteActualIds([]);
       setMainDistanceChoices(Object.fromEntries(
-        nextPreview.distanceChecks.filter((c) => c.mismatch).map((c) => [c.sessionId, 'computed' as const]),
+        nextPreview.distanceChecks.filter((c) => c.mismatch).map((c) => [c.sessionId, c.mainDistanceSource ?? 'computed']),
       ));
     }).catch((reason: unknown) => {
       setErrors([reason instanceof Error ? reason.message : '無法比對現有課表']);
@@ -140,7 +140,8 @@ export function ProgramPanel({
         targetCycleId: cycleMode === 'join_existing' ? targetCycleId : undefined,
         importSourceActuals,
         allowPlanUpdate: preview.trainingType === 'running',
-        resolveActualConflict,
+        resolveActualConflict: overwriteActualIds.length > 0 ? 'overwrite' : 'keep_existing',
+        overwriteActualSessionIds: overwriteActualIds,
         mainDistanceChoices,
       });
       if (result.status === 'conflict') {
@@ -149,10 +150,15 @@ export function ProgramPanel({
       }
       await onChange();
       if (result.status === 'duplicate' && result.importedActuals === 0) {
-        setMessage('相同課表已存在，沒有重複匯入。');
+        if (result.skippedActualConflicts.length > 0) {
+          setMessage(`課表無變更，並依預設保留 ${result.skippedActualConflicts.length} 筆既有實跑紀錄（${result.skippedActualConflicts.join('、')}）。`);
+        } else {
+          setMessage('相同課表已存在，沒有重複匯入。');
+        }
       } else {
         const parts = [result.status === 'updated' ? '課表已更新並保存在本機' : '課表已匯入並保存在本機'];
-        if (result.importedActuals > 0) parts.push(`已匯入 ${result.importedActuals} 筆附帶實跑紀錄`);
+        if (result.retainedSessionIds.length > 0) parts.push(`已保留 ${result.retainedSessionIds.length} 筆既有課次`);
+        if (result.importedActuals > 0) parts.push(`已匯入／更新 ${result.importedActuals} 筆附帶實跑紀錄`);
         if (result.skippedActualConflicts.length > 0) {
           parts.push(`已保留 ${result.skippedActualConflicts.length} 筆既有實跑紀錄（${result.skippedActualConflicts.join('、')}）`);
         }
@@ -272,9 +278,19 @@ export function ProgramPanel({
 
           <p className="muted">
             變更摘要：新增 {preview.diff.addedSessions.length} · 更新 {preview.diff.updatedSessions.length} · 未變更 {preview.diff.unchangedSessions.length}
+            {preview.diff.omittedExistingSessions.length > 0 ? ` · 保留既有課次 ${preview.diff.omittedExistingSessions.length}` : ''}
             {preview.diff.conflicts.length > 0 ? ` · 衝突 ${preview.diff.conflicts.length}` : ''}
             {preview.diff.warnings.length > 0 ? ` · 警告 ${preview.diff.warnings.length}` : ''}
           </p>
+
+          {preview.diff.omittedExistingSessions.length > 0 && (
+            <div className="cycle-choice-box">
+              <h4>將保留的既有課次（{preview.diff.omittedExistingSessions.length} 筆）</h4>
+              <ul className="group-summary">
+                {preview.diff.omittedExistingSessions.map((label) => <li key={label}>{label}</li>)}
+              </ul>
+            </div>
+          )}
 
           {preview.cycleCandidates.length > 0 && (
             <div className="cycle-choice-box">
@@ -323,6 +339,7 @@ export function ProgramPanel({
                 {preview.sourceActuals.map((item) => (
                   <li key={item.sessionId}>
                     {item.date} {item.title}：{item.summary}
+                    {item.unmappedReason ? `（⚠ ${item.unmappedReason}）` : ''}
                     {item.hasConflict ? '（與既有實跑不同）' : item.alreadyImported ? '（已匯入）' : ''}
                   </li>
                 ))}
@@ -336,16 +353,23 @@ export function ProgramPanel({
                 <span>確認一併匯入上述附帶實跑紀錄</span>
               </label>
               {preview.sourceActuals.some((item) => item.hasConflict) && importSourceActuals && (
-                <label>
-                  既有實跑衝突處理
-                  <select
-                    value={resolveActualConflict}
-                    onChange={(event) => setResolveActualConflict(event.target.value as 'keep_existing' | 'overwrite')}
-                  >
-                    <option value="keep_existing">預設保留現有實跑紀錄</option>
-                    <option value="overwrite">以匯入檔案附帶實跑覆蓋</option>
-                  </select>
-                </label>
+                <div>
+                  <p className="muted">以下衝突項目預設保留本機現有實跑；僅勾選欲以匯入檔案覆蓋的日期（套用前自動保存快照）：</p>
+                  {preview.sourceActuals.filter((item) => item.hasConflict).map((item) => (
+                    <label className="backup-item" key={`ow-${item.sessionId}`}>
+                      <input
+                        type="checkbox"
+                        checked={overwriteActualIds.includes(item.sessionId)}
+                        onChange={(event) => setOverwriteActualIds((curr) => (
+                          event.target.checked
+                            ? [...curr, item.sessionId]
+                            : curr.filter((id) => id !== item.sessionId)
+                        ))}
+                      />
+                      <span>覆蓋 {item.date}（{item.title}）的既有實跑紀錄</span>
+                    </label>
+                  ))}
+                </div>
               )}
             </div>
           )}

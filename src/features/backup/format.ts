@@ -1,7 +1,13 @@
 import { z } from 'zod';
 import { isDateWithinRange } from '../../domain/dateOnly';
 import { plannedInstanceId } from '../../domain/programs';
-import { dateOnlySchema, runningPlannedGroupSchema, setGroupSchema, validateProgram } from '../../domain/schemas';
+import {
+  dateOnlySchema,
+  runningPlannedGroupSchema,
+  runningSourceActualSchema,
+  setGroupSchema,
+  validateProgram,
+} from '../../domain/schemas';
 import { isRunningProgram, MUSCLE_GROUPS, RUNNING_PHASES } from '../../domain/types';
 import type { DailyRecord, Program, RunningSessionRecord } from '../../domain/types';
 
@@ -74,17 +80,6 @@ const runningExerciseRecordSchema = z.looseObject({
   note: z.string().max(500, '備註不可超過 500 字').optional(),
 });
 
-const runningSourceActualSchema = z.looseObject({
-  distanceM: numberOrRange.optional(),
-  sets: z.number().int().positive().optional(),
-  reps: z.number().int().positive().optional(),
-  timesSec: z.array(finiteNonNeg).optional(),
-  repRestSec: restValue.optional(),
-  setRestSec: restValue.optional(),
-  recovery: restValue.optional(),
-  notes: z.string().max(1000, '實跑備註不可超過 1000 字').optional(),
-});
-
 const runningSessionRecordSchema = z.looseObject({
   recordId: nonBlank,
   source: z.enum(['planned', 'unplanned']),
@@ -95,9 +90,11 @@ const runningSessionRecordSchema = z.looseObject({
   category: nonBlank.optional(),
   status: z.enum(['in_progress', 'completed']),
   plannedMainDistanceM: finiteNonNeg.nullable().optional(),
+  plannedMainDistanceSource: z.enum(['computed', 'declared']).optional(),
   exercises: z.array(runningExerciseRecordSchema),
   rawActual: runningSourceActualSchema.optional(),
   rawActualMatchesPlan: z.boolean().optional(),
+  rawActualUnmappedReason: z.string().max(1000).optional(),
   note: z.string().max(1000, '備註不可超過 1000 字').optional(),
   updatedAt: z.iso.datetime(),
 });

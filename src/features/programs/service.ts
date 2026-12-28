@@ -4,6 +4,9 @@ import { getPlannedSetsByMuscle } from '../../domain/progress';
 import {
   checkSessionMainDistance,
   computeProgramPlannedMainDistance,
+  isSameRunningSessionActual,
+  projectRunningSession,
+  resolveSourceActualMapping,
   stableSourceActualId,
 } from '../../domain/running';
 import type { DistanceEstimate, MainDistanceCheck } from '../../domain/running';
@@ -29,6 +32,7 @@ export type SourceActualPreviewItem = Readonly<{
   summary: string;
   hasConflict: boolean;
   alreadyImported: boolean;
+  unmappedReason?: string;
 }>;
 
 export type ProgramPreviewDiff = Readonly<{
@@ -70,18 +74,47 @@ export type ProgramImportConfirmation = Readonly<{
   importSourceActuals?: boolean;
   allowPlanUpdate?: boolean;
   resolveActualConflict?: 'keep_existing' | 'overwrite';
+  overwriteActualSessionIds?: readonly string[];
   mainDistanceChoices?: Readonly<Record<string, 'computed' | 'declared'>>;
 }>;
 
 function describeSourceActual(session: RunningProgram['sessions'][number]): string {
   const actual = session.actual;
   if (!actual) return '';
+  if (actual.exercises && actual.exercises.length > 0) {
+    return actual.exercises.map((item) => {
+      const target = session.exercises.find((ex) => ex.exerciseId === item.exerciseId);
+      const label = target ? target.name : `未對應動作(${item.exerciseId})`;
+      if (item.segmentReps && item.segmentReps.length > 0) {
+        const segDesc = item.segmentReps.map((sr) => (
+          sr.segments.map((s) => `${s.distanceM}m${s.timeSec !== undefined && s.timeSec !== null ? `(${s.timeSec}秒)` : ''}`).join('＋')
+        )).join(' / ');
+        return `${label}：${segDesc}`;
+      }
+      const sets = item.sets ?? 1;
+      const reps = item.reps ?? item.timesSec?.length ?? 0;
+      const dist = typeof item.distanceM === 'number'
+        ? `${item.distanceM}m`
+        : (Array.isArray(item.distanceM) ? `${item.distanceM[0]}–${item.distanceM[1]}m` : '');
+      const times = item.timesSec?.length
+        ? `（${item.timesSec.map((t) => (t === null ? '未計時' : String(t))).join(' / ')} 秒）`
+        : '';
+      return `${label}：${sets} × ${reps}${dist ? ` × ${dist}` : ''}${times}`;
+    }).join('；');
+  }
+  if (actual.segmentReps && actual.segmentReps.length > 0) {
+    return actual.segmentReps.map((sr) => (
+      sr.segments.map((s) => `${s.distanceM}m${s.timeSec !== undefined && s.timeSec !== null ? `(${s.timeSec}秒)` : ''}`).join('＋')
+    )).join(' / ');
+  }
   const sets = actual.sets ?? 1;
   const reps = actual.reps ?? actual.timesSec?.length ?? 0;
   const dist = typeof actual.distanceM === 'number'
     ? `${actual.distanceM}m`
     : (Array.isArray(actual.distanceM) ? `${actual.distanceM[0]}–${actual.distanceM[1]}m` : '未指定距離');
-  const times = actual.timesSec?.length ? `（${actual.timesSec.join(' / ')} 秒）` : '';
+  const times = actual.timesSec?.length
+    ? `（${actual.timesSec.map((t) => (t === null ? '未計時' : String(t))).join(' / ')} 秒）`
+    : '';
   return `${sets} × ${reps} × ${dist}${times}`;
 }
 
@@ -108,14 +141,21 @@ export function previewProgram(program: Program): ProgramPreview {
   const sourceActuals: SourceActualPreviewItem[] = running
     ? running.sessions
       .filter((session) => session.actual !== undefined)
-      .map((session) => ({
-        sessionId: session.sessionId,
-        date: session.date,
-        title: session.title,
-        summary: describeSourceActual(session),
-        hasConflict: false,
-        alreadyImported: false,
-      }))
+      .map((session) => {
+        const mapping = resolveSourceActualMapping(session);
+        if (mapping.unmappedReason) {
+          warnings.push(`${session.date}（${session.title}）：${mapping.unmappedReason}`);
+        }
+        return {
+          sessionId: session.sessionId,
+          date: session.date,
+          title: session.title,
+          summary: describeSourceActual(session),
+          hasConflict: false,
+          alreadyImported: false,
+          ...(mapping.unmappedReason ? { unmappedReason: mapping.unmappedReason } : {}),
+        };
+      })
     : [];
 
   return {
@@ -258,7 +298,9 @@ export class ProgramService {
         }
       }
       if (omittedExistingSessions.length > 0) {
-        warnings.push(`新檔案缺少 ${omittedExistingSessions.length} 筆原有課次；既有訓練紀錄不會被刪除。`);
+        warnings.push(
+          `新檔案缺少以下 ${omittedExistingSessions.length} 筆既有課次，匯入時將予以保留且不刪除既有紀錄與統計：${omittedExistingSessions.join('、')}`,
+        );
       }
 
       if (cmp === 'duplicate') {
@@ -273,25 +315,23 @@ export class ProgramService {
       addedSessions.push(...program.sessions.map((s) => `${s.date} ${s.title}`));
     }
 
-    // Inspect source actuals against existing daily records
+    // Inspect source actuals against existing daily records using exact session actual comparison
     const sourceActuals: SourceActualPreviewItem[] = [];
     if (isRunningProgram(program)) {
       for (const session of program.sessions) {
         if (!session.actual) continue;
+        const mapping = resolveSourceActualMapping(session);
         const existingRec = await this.repository.getDailyRecord(program.programId, session.date);
         const actualId = stableSourceActualId(program.programId, session.sessionId);
         const matched = existingRec?.runningSessions?.find(
           (item) => item.importActualId === actualId || item.sessionId === session.sessionId,
         );
-        const alreadyImported = Boolean(matched?.importActualId === actualId);
-        const hasConflict = Boolean(matched && (
-          matched.rawActual?.notes !== session.actual.notes
-          || JSON.stringify(matched.rawActual?.timesSec ?? []) !== JSON.stringify(session.actual.timesSec ?? [])
-          || (matched.exercises.find((e) => e.phase === 'main')?.reps.map((r) => r.timeSec) ?? []).join(',')
-            !== (session.actual.timesSec ?? []).join(',')
-        ));
+        const projected = projectRunningSession(program, session, { applySourceActual: true });
+        const sameAsExisting = matched ? isSameRunningSessionActual(matched, projected) : false;
+        const alreadyImported = Boolean(matched && sameAsExisting);
+        const hasConflict = Boolean(matched && !sameAsExisting);
         if (hasConflict) {
-          conflicts.push(`${session.date}（${session.title}）已有實跑紀錄，預設保留現有值。`);
+          conflicts.push(`${session.date}（${session.title}）已有不同的實跑紀錄，預設保留現有值；如欲覆蓋請明確勾選確認。`);
         }
         sourceActuals.push({
           sessionId: session.sessionId,
@@ -300,6 +340,7 @@ export class ProgramService {
           summary: describeSourceActual(session),
           hasConflict,
           alreadyImported,
+          ...(mapping.unmappedReason ? { unmappedReason: mapping.unmappedReason } : {}),
         });
       }
     }
@@ -358,16 +399,12 @@ export class ProgramService {
   ): Promise<ProgramApplyResult> {
     let programToApply = preview.program;
 
-    // Apply user-confirmed mainDistanceM overrides when mismatch was flagged
+    // P2-1: Persist user-selected mainDistanceSource WITHOUT destroying original session.mainDistanceM!
     if (isRunningProgram(programToApply) && confirmation.mainDistanceChoices) {
       const updatedSessions = programToApply.sessions.map((session) => {
         const choice = confirmation.mainDistanceChoices?.[session.sessionId];
-        if (choice !== 'computed') return session;
-        const check = checkSessionMainDistance(session);
-        if (check.computed.kind === 'fixed') {
-          return { ...session, mainDistanceM: check.computed.meters };
-        }
-        return session;
+        if (!choice) return session;
+        return { ...session, mainDistanceSource: choice };
       });
       programToApply = { ...programToApply, sessions: updatedSessions };
     }
@@ -381,6 +418,9 @@ export class ProgramService {
       importSourceActuals: confirmation.importSourceActuals ?? true,
       allowPlanUpdate: confirmation.allowPlanUpdate ?? isRunningProgram(programToApply),
       resolveActualConflict: confirmation.resolveActualConflict ?? 'keep_existing',
+      ...(confirmation.overwriteActualSessionIds !== undefined
+        ? { overwriteActualSessionIds: confirmation.overwriteActualSessionIds }
+        : {}),
     };
 
     const result = await this.repository.applyProgramImport(programToApply, options);

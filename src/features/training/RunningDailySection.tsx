@@ -4,6 +4,7 @@ import {
   computeRunningSessionActualDistance,
   formatNumberOrRange,
   formatRestValue,
+  resolveSessionPlannedMainDistance,
 } from '../../domain/running';
 import { RUNNING_PHASE_LABELS } from '../../domain/types';
 import type {
@@ -99,11 +100,9 @@ export function RunningDailySection({ program, date, service, onUnsavedChange, o
       if (!target) return current;
       return { ...current, [recordId]: updater(target) };
     });
-    setDirtyMap((current) => {
-      const next = { ...current, [recordId]: true };
-      onUnsavedChange(Object.values(next).some(Boolean));
-      return next;
-    });
+    const nextDirty = { ...dirtyMap, [recordId]: true };
+    setDirtyMap(nextDirty);
+    onUnsavedChange(Object.values(nextDirty).some(Boolean));
     setMessage('');
   }
 
@@ -117,11 +116,9 @@ export function RunningDailySection({ program, date, service, onUnsavedChange, o
       const refreshed = await service.getRunningDailyView(program.programId, date);
       setView(refreshed);
       setDrafts(Object.fromEntries(refreshed.sessions.map((s) => [s.recordId, s])));
-      setDirtyMap((current) => {
-        const next = { ...current, [recordId]: false };
-        onUnsavedChange(Object.values(next).some(Boolean));
-        return next;
-      });
+      const nextDirty = { ...dirtyMap, [recordId]: false };
+      setDirtyMap(nextDirty);
+      onUnsavedChange(Object.values(nextDirty).some(Boolean));
       setMessage('跑動紀錄已存到本機。');
       onRecordSaved?.();
     } catch (reason) {
@@ -195,7 +192,14 @@ export function RunningDailySection({ program, date, service, onUnsavedChange, o
       {sessions.map((session) => {
         const planned = view.plannedSessions.find((item) => item.sessionId === session.sessionId);
         const actualDist = computeRunningSessionActualDistance(session);
-        const plannedDist = session.plannedMainDistanceM ?? null;
+        const resolvedPlanned = planned ? resolveSessionPlannedMainDistance(planned) : null;
+        const plannedDist = resolvedPlanned ? resolvedPlanned.effectiveMeters : (session.plannedMainDistanceM ?? null);
+        const distanceTraceHint = resolvedPlanned
+          && resolvedPlanned.declaredMeters !== undefined
+          && resolvedPlanned.computed.kind === 'fixed'
+          && Math.abs(resolvedPlanned.declaredMeters - resolvedPlanned.computed.meters) > 1e-6
+          ? `（採用${resolvedPlanned.source === 'declared' ? '宣告值' : '重算值'}；原宣告 ${resolvedPlanned.declaredMeters} m／重算 ${resolvedPlanned.computed.meters} m）`
+          : '';
         const isDirty = Boolean(dirtyMap[session.recordId]);
 
         // Preserve source phase order
@@ -213,7 +217,7 @@ export function RunningDailySection({ program, date, service, onUnsavedChange, o
                   {session.source === 'unplanned' && <span className="pill-badge">未排課補登</span>}
                 </h3>
                 <p className="muted running-session-meta">
-                  {plannedDist !== null ? `主跑量：${actualDist} / ${plannedDist} m` : `實跑量：${actualDist} m`}
+                  {plannedDist !== null ? `主跑量：${actualDist} / ${plannedDist} m${distanceTraceHint}` : `實跑量：${actualDist} m`}
                   {planned?.maxDurationMin ? ` · 時長上限 ${planned.maxDurationMin} 分鐘` : ''}
                   {session.category ? ` · 分類：${session.category}` : ''}
                 </p>
@@ -245,7 +249,13 @@ export function RunningDailySection({ program, date, service, onUnsavedChange, o
               </div>
             </div>
 
-            {session.rawActual && session.rawActualMatchesPlan === false && (
+            {session.rawActualUnmappedReason && (
+              <p role="alert" className="error-box">
+                ⚠ {session.rawActualUnmappedReason}
+              </p>
+            )}
+
+            {session.rawActual && !session.rawActualUnmappedReason && session.rawActualMatchesPlan === false && (
               <p className="notice running-actual-banner">
                 原始附帶實跑與原訂處方不同，已完整保留：
                 {session.rawActual.sets ?? 1} × {session.rawActual.reps ?? session.rawActual.timesSec?.length ?? 0}

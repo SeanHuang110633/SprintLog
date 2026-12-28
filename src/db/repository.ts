@@ -2,7 +2,12 @@ import type { IDBPDatabase } from 'idb';
 import { isDateWithinRange, isValidDateOnly } from '../domain/dateOnly';
 import { projectPlannedExercises } from '../domain/dailyRecords';
 import { compareProgramContent, programContentSignature, withProgramMetadata } from '../domain/programs';
-import { projectRunningSession, stableSourceActualId } from '../domain/running';
+import {
+  isSameRunningSessionActual,
+  projectRunningSession,
+  resolveSessionPlannedMainDistance,
+  stableSourceActualId,
+} from '../domain/running';
 import { validateProgram } from '../domain/schemas';
 import { getCycleId, getTrainingType, isRunningProgram } from '../domain/types';
 import type {
@@ -48,6 +53,7 @@ export type ProgramApplyOptions = Readonly<{
   importSourceActuals?: boolean;
   allowPlanUpdate?: boolean;
   resolveActualConflict?: 'keep_existing' | 'overwrite';
+  overwriteActualSessionIds?: readonly string[];
   now?: Date;
 }>;
 
@@ -56,7 +62,9 @@ export type ProgramApplyResult = Readonly<{
   program: Program;
   checkpointId?: string;
   importedActuals: number;
+  overwrittenActuals: number;
   skippedActualConflicts: readonly DateOnly[];
+  retainedSessionIds: readonly string[];
 }>;
 
 export function groupProgramsByCycle(programs: readonly StoredProgram[]): readonly CycleSummary[] {
@@ -143,7 +151,9 @@ export class TrainingRepository {
 
   /**
    * Atomically apply a validated program (strength or running), creating a pre-import snapshot,
-   * preserving cycle association, handling idempotent re-imports, plan revisions, and source actuals.
+   * preserving cycle association, retaining omitted existing running sessions (P1-1),
+   * separating plan idempotency from explicit actual overwrite (P2-2), and persisting
+   * mainDistanceSource choices (P2-1).
    */
   async applyProgramImport(input: Program, options: ProgramApplyOptions = {}): Promise<ProgramApplyResult> {
     const now = options.now ?? new Date();
@@ -161,55 +171,134 @@ export class TrainingRepository {
       || baseProgram.cycleId?.trim()
       || undefined;
 
-    const incomingProgram: Program = targetCycleId && targetCycleId !== baseProgram.programId
+    let incomingProgram: Program = targetCycleId && targetCycleId !== baseProgram.programId
       ? { ...baseProgram, cycleId: targetCycleId }
-      : (baseProgram.cycleId ? baseProgram : baseProgram);
+      : baseProgram;
 
-    const comparison = compareProgramContent(previousEntry?.program, incomingProgram);
-    const sameCycle = !previousEntry || getCycleId(previousEntry.program) === getCycleId(incomingProgram);
+    // P1-1: For running program updates, retain any existing sessions omitted from the new file
+    // (missing from file !== user requested deletion) and preserve existing preferences where unspecified.
+    const incomingSessionIds = new Set(incomingProgram.sessions.map((s) => s.sessionId));
+    const retainedSessionIds: string[] = [];
+    let mergedProgram: Program = incomingProgram;
+
+    if (isRunningProgram(incomingProgram) && previousEntry && isRunningProgram(previousEntry.program)) {
+      const prevRunning = previousEntry.program;
+      const prevById = new Map(prevRunning.sessions.map((s) => [s.sessionId, s]));
+      const normalizedIncomingSessions = incomingProgram.sessions.map((session) => {
+        if (session.mainDistanceSource !== undefined) return session;
+        const prev = prevById.get(session.sessionId);
+        if (prev?.mainDistanceSource !== undefined && prev.mainDistanceM === session.mainDistanceM) {
+          return { ...session, mainDistanceSource: prev.mainDistanceSource };
+        }
+        return session;
+      });
+      const retainedSessions = prevRunning.sessions.filter((session) => !incomingSessionIds.has(session.sessionId));
+      retainedSessionIds.push(...retainedSessions.map((session) => session.sessionId));
+
+      const combinedSessions = [...normalizedIncomingSessions, ...retainedSessions];
+      // Keep chronological order when retained sessions exist, while preserving relative order for same-date sessions
+      const finalSessions = retainedSessions.length > 0
+        ? combinedSessions
+          .map((session, idx) => ({ session, idx }))
+          .sort((a, b) => a.session.date.localeCompare(b.session.date) || a.idx - b.idx)
+          .map((item) => item.session)
+        : combinedSessions;
+
+      mergedProgram = {
+        ...incomingProgram,
+        sessions: finalSessions,
+        ...(prevRunning.categoryOverrides ? {
+          categoryOverrides: { ...prevRunning.categoryOverrides, ...incomingProgram.categoryOverrides },
+        } : {}),
+        ...(incomingProgram.missingPlanDates === undefined && prevRunning.missingPlanDates !== undefined
+          ? { missingPlanDates: prevRunning.missingPlanDates }
+          : {}),
+      };
+      incomingProgram = { ...incomingProgram, sessions: normalizedIncomingSessions };
+    }
+
+    const comparison = compareProgramContent(previousEntry?.program, mergedProgram);
+    const sameCycle = !previousEntry || getCycleId(previousEntry.program) === getCycleId(mergedProgram);
     const sameMeta = !previousEntry
-      || (previousEntry.program.name === incomingProgram.name && previousEntry.program.goal === incomingProgram.goal);
-
-    // Check if there are any unimported source actuals even on duplicate program
-    const runningIncoming = isRunningProgram(incomingProgram) ? incomingProgram : null;
-    const sessionsWithActual = runningIncoming && options.importSourceActuals !== false
-      ? runningIncoming.sessions.filter((session) => session.actual !== undefined)
-      : [];
+      || (previousEntry.program.name === mergedProgram.name && previousEntry.program.goal === mergedProgram.goal);
 
     if (comparison === 'conflict' && !options.allowPlanUpdate) {
       return {
         status: 'conflict',
-        program: incomingProgram,
+        program: mergedProgram,
         importedActuals: 0,
+        overwrittenActuals: 0,
         skippedActualConflicts: [],
+        retainedSessionIds: [],
       };
     }
 
-    // Check exact idempotent re-import (no writes, no dirty mark, no unnecessary snapshot)
-    if (comparison === 'duplicate' && sameCycle && sameMeta && previousEntry) {
-      let hasUnimportedActual = false;
-      for (const session of sessionsWithActual) {
-        const existingRec = await this.db.get('dailyRecords', [incomingProgram.programId, session.date]);
-        const expectedActualId = stableSourceActualId(incomingProgram.programId, session.sessionId);
-        const alreadyHas = existingRec?.runningSessions?.some(
+    const planNeedsWrite = !previousEntry || comparison !== 'duplicate' || !sameCycle || !sameMeta;
+
+    // P2-2: Evaluate source actual actions independently of whether the plan content changed!
+    type ActualAction =
+      | { kind: 'insert'; session: RunningPlannedSession; projected: RunningSessionRecord }
+      | { kind: 'overwrite'; session: RunningPlannedSession; projected: RunningSessionRecord; existingIdx: number }
+      | { kind: 'identical'; session: RunningPlannedSession }
+      | { kind: 'skip_conflict'; session: RunningPlannedSession };
+
+    const actualActions: ActualAction[] = [];
+    const skippedActualConflicts: DateOnly[] = [];
+
+    if (isRunningProgram(incomingProgram) && isRunningProgram(mergedProgram) && options.importSourceActuals !== false) {
+      const overwriteSet = options.overwriteActualSessionIds !== undefined
+        ? new Set(options.overwriteActualSessionIds)
+        : null;
+
+      for (const session of incomingProgram.sessions) {
+        if (!session.actual) continue;
+        const expectedActualId = stableSourceActualId(mergedProgram.programId, session.sessionId);
+        const existingRec = await this.db.get('dailyRecords', [mergedProgram.programId, session.date]);
+        const existingSessions = existingRec?.runningSessions ?? [];
+        const sameSessionIdx = existingSessions.findIndex(
           (item) => item.importActualId === expectedActualId || item.sessionId === session.sessionId,
         );
-        if (!alreadyHas) {
-          hasUnimportedActual = true;
-          break;
+        const projected = projectRunningSession(mergedProgram, session, { applySourceActual: true, now });
+
+        if (sameSessionIdx < 0) {
+          actualActions.push({ kind: 'insert', session, projected });
+          continue;
         }
-      }
-      if (!hasUnimportedActual) {
-        return {
-          status: 'duplicate',
-          program: previousEntry.program,
-          importedActuals: 0,
-          skippedActualConflicts: [],
-        };
+
+        const existingSession = existingSessions[sameSessionIdx];
+        if (isSameRunningSessionActual(existingSession, projected)) {
+          actualActions.push({ kind: 'identical', session });
+          continue;
+        }
+
+        const confirmedOverwrite = overwriteSet !== null
+          ? overwriteSet.has(session.sessionId)
+          : options.resolveActualConflict === 'overwrite';
+
+        if (confirmedOverwrite) {
+          actualActions.push({ kind: 'overwrite', session, projected, existingIdx: sameSessionIdx });
+        } else {
+          actualActions.push({ kind: 'skip_conflict', session });
+          skippedActualConflicts.push(session.date);
+        }
       }
     }
 
-    // Create durable pre-import checkpoint snapshot before any writes
+    const actualsNeedWrite = actualActions.some((a) => a.kind === 'insert' || a.kind === 'overwrite');
+
+    // Pure idempotent re-import: neither plan nor any actual needs writing -> zero writes, zero snapshot, zero dirty mark!
+    if (!planNeedsWrite && !actualsNeedWrite && previousEntry) {
+      return {
+        status: 'duplicate',
+        program: previousEntry.program,
+        importedActuals: 0,
+        overwrittenActuals: 0,
+        skippedActualConflicts,
+        retainedSessionIds,
+      };
+    }
+
+    // Create durable pre-import checkpoint snapshot BEFORE any plan or actual overwrite writes
     const checkpointId = crypto.randomUUID();
     const [allPrograms, allRecords, activeSetting, activeCycleSetting] = await Promise.all([
       this.db.getAll('programs'),
@@ -235,73 +324,87 @@ export class TrainingRepository {
 
     const nextPlanRevision = comparison === 'conflict'
       ? ((previousEntry?.program.planRevision ?? 1) + 1)
-      : (previousEntry?.program.planRevision ?? incomingProgram.planRevision ?? 1);
+      : (previousEntry?.program.planRevision ?? mergedProgram.planRevision ?? 1);
 
-    let finalProgram: Program = incomingProgram;
-    if (isRunningProgram(incomingProgram)) {
-      const prevRunning = previousEntry && isRunningProgram(previousEntry.program) ? previousEntry.program : null;
+    let finalProgram: Program = mergedProgram;
+    if (isRunningProgram(mergedProgram)) {
       finalProgram = {
-        ...incomingProgram,
+        ...mergedProgram,
         planRevision: nextPlanRevision,
-        ...(prevRunning?.categoryOverrides ? {
-          categoryOverrides: { ...prevRunning.categoryOverrides, ...incomingProgram.categoryOverrides },
-        } : {}),
       };
     } else if (comparison === 'conflict') {
-      finalProgram = { ...incomingProgram, planRevision: nextPlanRevision };
+      finalProgram = { ...mergedProgram, planRevision: nextPlanRevision };
     }
 
     const transaction = this.db.transaction(['programs', 'dailyRecords', 'settings'], 'readwrite');
     let importedActuals = 0;
-    const skippedActualConflicts: DateOnly[] = [];
+    let overwrittenActuals = 0;
     try {
       const programStore = transaction.objectStore('programs');
       const recordStore = transaction.objectStore('dailyRecords');
       const settingsStore = transaction.objectStore('settings');
 
-      const stored: StoredProgram = {
-        programId: finalProgram.programId,
-        program: finalProgram,
-        programHash: programContentSignature(finalProgram),
-        importedAt: previousEntry?.importedAt ?? now.toISOString(),
-        metadataSyncStatus: 'dirty',
-      };
-      await programStore.put(stored);
+      if (planNeedsWrite) {
+        const stored: StoredProgram = {
+          programId: finalProgram.programId,
+          program: finalProgram,
+          programHash: programContentSignature(finalProgram),
+          importedAt: previousEntry?.importedAt ?? now.toISOString(),
+          metadataSyncStatus: 'dirty',
+        };
+        await programStore.put(stored);
 
-      // Import source actuals idempotently without overwriting edited records unless explicitly requested
-      if (isRunningProgram(finalProgram) && options.importSourceActuals !== false) {
-        for (const session of finalProgram.sessions) {
-          if (!session.actual) continue;
-          const expectedActualId = stableSourceActualId(finalProgram.programId, session.sessionId);
-          const existingRec = await recordStore.get([finalProgram.programId, session.date]);
-          const existingSessions = existingRec?.runningSessions ?? [];
-          const sameSessionIdx = existingSessions.findIndex(
-            (item) => item.importActualId === expectedActualId || item.sessionId === session.sessionId,
-          );
-
-          if (sameSessionIdx >= 0) {
-            const existingSession = existingSessions[sameSessionIdx];
-            const projected = projectRunningSession(finalProgram, session, { applySourceActual: true, now });
-            const sameContent = JSON.stringify({
-              exercises: existingSession.exercises,
-              rawActual: existingSession.rawActual,
-              note: existingSession.note,
-              status: existingSession.status,
-            }) === JSON.stringify({
-              exercises: projected.exercises,
-              rawActual: projected.rawActual,
-              note: projected.note,
-              status: projected.status,
+        // P2-1: Refresh plannedMainDistanceM snapshot on existing running records if mainDistanceSource changed
+        if (isRunningProgram(finalProgram)) {
+          for (const session of finalProgram.sessions) {
+            const existingRec = await recordStore.get([finalProgram.programId, session.date]);
+            if (!existingRec?.runningSessions?.length) continue;
+            const resolved = resolveSessionPlannedMainDistance(session);
+            let changed = false;
+            const nextSessions = existingRec.runningSessions.map((item) => {
+              if (item.source !== 'planned' || item.sessionId !== session.sessionId) return item;
+              if (item.plannedMainDistanceM === resolved.effectiveMeters && item.plannedMainDistanceSource === resolved.source) {
+                return item;
+              }
+              changed = true;
+              return {
+                ...item,
+                plannedMainDistanceM: resolved.effectiveMeters,
+                plannedMainDistanceSource: resolved.source,
+              };
             });
-            if (sameContent) continue;
-            if (options.resolveActualConflict !== 'overwrite') {
-              skippedActualConflicts.push(session.date);
-              continue;
+            if (changed) {
+              await recordStore.put({
+                ...existingRec,
+                runningSessions: nextSessions,
+                updatedAt: now.toISOString(),
+                localRevision: existingRec.localRevision + 1,
+                syncStatus: 'dirty',
+              });
             }
-            const nextSessions = existingSessions.map((item, idx) => idx === sameSessionIdx ? projected : item);
+          }
+        }
+      }
+
+      // Apply only confirmed 'insert' and 'overwrite' actuals; untouched records remain intact!
+      if (isRunningProgram(finalProgram)) {
+        for (const action of actualActions) {
+          if (action.kind !== 'insert' && action.kind !== 'overwrite') continue;
+          const existingRec = await recordStore.get([finalProgram.programId, action.session.date]);
+          const existingSessions = existingRec?.runningSessions ?? [];
+          const projected = projectRunningSession(finalProgram, action.session, { applySourceActual: true, now });
+
+          if (action.kind === 'overwrite') {
+            const expectedActualId = stableSourceActualId(finalProgram.programId, action.session.sessionId);
+            const idx = existingSessions.findIndex(
+              (item) => item.importActualId === expectedActualId || item.sessionId === action.session.sessionId,
+            );
+            const nextSessions = idx >= 0
+              ? existingSessions.map((item, i) => (i === idx ? projected : item))
+              : [...existingSessions, projected];
             await recordStore.put({
               programId: finalProgram.programId,
-              date: session.date,
+              date: action.session.date,
               recordType: 'running',
               formatVersion: 2,
               exercises: [],
@@ -311,22 +414,21 @@ export class TrainingRepository {
               syncStatus: 'dirty',
             });
             importedActuals += 1;
-            continue;
+            overwrittenActuals += 1;
+          } else {
+            await recordStore.put({
+              programId: finalProgram.programId,
+              date: action.session.date,
+              recordType: 'running',
+              formatVersion: 2,
+              exercises: [],
+              runningSessions: [...existingSessions, projected],
+              updatedAt: now.toISOString(),
+              localRevision: (existingRec?.localRevision ?? 0) + 1,
+              syncStatus: 'dirty',
+            });
+            importedActuals += 1;
           }
-
-          const projected = projectRunningSession(finalProgram, session, { applySourceActual: true, now });
-          await recordStore.put({
-            programId: finalProgram.programId,
-            date: session.date,
-            recordType: 'running',
-            formatVersion: 2,
-            exercises: [],
-            runningSessions: [...existingSessions, projected],
-            updatedAt: now.toISOString(),
-            localRevision: (existingRec?.localRevision ?? 0) + 1,
-            syncStatus: 'dirty',
-          });
-          importedActuals += 1;
         }
       }
 
@@ -341,11 +443,13 @@ export class TrainingRepository {
 
       await transaction.done;
       return {
-        status: previousEntry ? (comparison === 'conflict' ? 'updated' : (sameCycle && sameMeta ? 'duplicate' : 'updated')) : 'new',
-        program: finalProgram,
+        status: previousEntry ? 'updated' : 'new',
+        program: planNeedsWrite ? finalProgram : previousEntry!.program,
         checkpointId,
         importedActuals,
+        overwrittenActuals,
         skippedActualConflicts,
+        retainedSessionIds,
       };
     } catch (error) {
       try { transaction.abort(); } catch { /* Already completed or aborted. */ }
