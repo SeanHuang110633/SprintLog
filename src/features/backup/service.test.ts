@@ -5,13 +5,14 @@ import { openSprintLogDb } from '../../db';
 import { TrainingRepository } from '../../db/repository';
 import type { SprintLogDb } from '../../db/schema';
 import { plannedInstanceId } from '../../domain/programs';
-import type { Program } from '../../domain/types';
+import { isStrengthProgram } from '../../domain/types';
+import type { StrengthProgram } from '../../domain/types';
 import { TrainingService } from '../training/service';
 import { parseBackupJson } from './format';
 import { BackupService } from './service';
 
 const date = '2026-10-06';
-const program: Program = {
+const program: StrengthProgram = {
   schemaVersion: 1, programId: 'backup-plan', name: '備份測試', goal: '', startDate: date, endDate: '2026-10-12',
   sessions: [{ sessionId: 'day', date, title: 'A', exercises: [{
     exerciseId: 'squat', exerciseKey: 'squat', name: '深蹲', primaryMuscle: 'quads',
@@ -147,7 +148,7 @@ it('migrates v2 data to v3 without clearing any rows', async () => {
 });
 
 it('exports and imports backups containing calves, glutes, and adductors exercises alongside legacy programs', async () => {
-  const expanded: Program = {
+  const expanded: StrengthProgram = {
     schemaVersion: 1,
     programId: 'expanded-backup-plan',
     name: '十一肌群備份測試',
@@ -175,7 +176,7 @@ it('exports and imports backups containing calves, glutes, and adductors exercis
   const applied = await target.applyImport(preview, preview.items.map((item) => item.key));
   expect(applied).toMatchObject({ importedPrograms: 2, importedRecords: 1 });
   const restoredProgram = await targetRepo.getProgram(expanded.programId);
-  expect(restoredProgram?.sessions[0].exercises.map((item) => item.primaryMuscle)).toEqual(['calves', 'glutes', 'adductors']);
+  expect(restoredProgram && isStrengthProgram(restoredProgram) ? restoredProgram.sessions[0].exercises.map((item) => item.primaryMuscle) : []).toEqual(['calves', 'glutes', 'adductors']);
   const restoredRecord = await targetRepo.getDailyRecord(expanded.programId, date);
   expect(restoredRecord?.exercises.find((item) => item.primaryMuscle === 'adductors')?.completed).toBe(true);
 });

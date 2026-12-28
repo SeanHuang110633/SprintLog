@@ -17,7 +17,9 @@ export function App() {
   const [progressRefresh, setProgressRefresh] = useState(0);
   const [importRevision, setImportRevision] = useState(0);
   const [legacyOpen, setLegacyOpen] = useState(false);
-  const activeProgram = workspace.programs.find((entry) => entry.programId === workspace.activeProgramId)?.program;
+  const activeProgram = workspace.activeProgram;
+  const activeCyclePrograms = workspace.activeCyclePrograms;
+
   return (
     <div className="app-shell">
       <header className="site-header">
@@ -36,8 +38,14 @@ export function App() {
           <ProgramPanel
             service={workspace.services.programs}
             programs={workspace.programs}
+            cycles={workspace.cycles}
             activeProgramId={workspace.activeProgramId}
-            onChange={workspace.refresh}
+            activeCycleId={workspace.activeCycleId}
+            onChange={async () => {
+              await workspace.refresh();
+              setImportRevision((current) => current + 1);
+              setProgressRefresh((current) => current + 1);
+            }}
             beforeProgramChange={() => {
               if (unsavedDailyEdit && !window.confirm('當日編輯尚未儲存，確定切換週期？')) return false;
               setUnsavedDailyEdit(false);
@@ -45,11 +53,28 @@ export function App() {
               return true;
             }}
           />
-          {activeProgram && <WeeklyProgressPanel program={activeProgram} selectedDate={selectedDate}
-            service={workspace.services.training} refreshToken={progressRefresh} />}
-          {activeProgram && <DailyPanel key={`${activeProgram.programId}:${importRevision}`} program={activeProgram}
-            service={workspace.services.training} onUnsavedChange={setUnsavedDailyEdit}
-            onDateChange={setSelectedDate} onRecordSaved={() => setProgressRefresh((current) => current + 1)} />}
+          {activeProgram && <WeeklyProgressPanel
+            program={activeProgram}
+            cyclePrograms={activeCyclePrograms}
+            selectedDate={selectedDate}
+            onSelectDate={(nextDate) => {
+              if (unsavedDailyEdit && !window.confirm('當日編輯尚未儲存，確定離開？')) return;
+              setUnsavedDailyEdit(false);
+              setSelectedDate(nextDate);
+            }}
+            service={workspace.services.training}
+            refreshToken={progressRefresh}
+          />}
+          {activeProgram && <DailyPanel
+            key={`${workspace.activeCycleId ?? activeProgram.programId}:${importRevision}`}
+            program={activeProgram}
+            cyclePrograms={activeCyclePrograms}
+            selectedDate={selectedDate}
+            service={workspace.services.training}
+            onUnsavedChange={setUnsavedDailyEdit}
+            onDateChange={setSelectedDate}
+            onRecordSaved={() => setProgressRefresh((current) => current + 1)}
+          />}
           <section className="panel data-sync-panel" aria-labelledby="data-sync-heading">
             <h2 id="data-sync-heading">備份與雲端同步</h2>
             <div className="data-sync-sections">

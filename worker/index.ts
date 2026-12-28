@@ -1,6 +1,7 @@
 import { parseBackupJson } from '../src/features/backup/format';
 import { programContentSignature } from '../src/domain/programs';
 import { validateProgram } from '../src/domain/schemas';
+import { getCycleId, getTrainingType, isRunningProgram } from '../src/domain/types';
 import type { DailyRecord, Program } from '../src/domain/types';
 import { recordFingerprint } from '../src/features/cloud/protocol';
 import { createAccessVerifier, type AccessAuthEnv, type AccessVerifierOptions } from './accessAuth';
@@ -17,8 +18,20 @@ export type Env = AccessAuthEnv & {
   DB: Database;
   ASSETS: { fetch(request: Request): Promise<Response> };
 };
-type ProgramRow = { program_json: string; content_signature: string; revision: number };
-type RecordRow = { record_json: string; fingerprint: string; revision: number };
+type ProgramRow = {
+  program_json: string;
+  content_signature: string;
+  revision: number;
+  training_type?: string;
+  format_version?: number;
+};
+type RecordRow = {
+  record_json: string;
+  fingerprint: string;
+  revision: number;
+  record_type?: string;
+  format_version?: number;
+};
 
 class RequestError extends Error {
   constructor(readonly status: 400 | 413, message: string) {
@@ -29,6 +42,20 @@ class RequestError extends Error {
 
 function json(value: unknown, status = 200): Response {
   return Response.json(value, { status, headers: { 'Cache-Control': 'no-store' } });
+}
+
+function programFormatVersion(program: Program): number {
+  if (isRunningProgram(program) || program.cycleId !== undefined || program.planRevision !== undefined) {
+    return 2;
+  }
+  return 1;
+}
+
+function recordFormatVersion(record: DailyRecord): number {
+  if (record.recordType === 'running' || (record.formatVersion ?? 1) >= 2) {
+    return Math.max(2, record.formatVersion ?? 2);
+  }
+  return 1;
 }
 
 async function body(request: Request): Promise<{ expectedRevision: number | null; data: unknown }> {
@@ -56,24 +83,55 @@ async function body(request: Request): Promise<{ expectedRevision: number | null
 
 async function putProgram(request: Request, db: Database, userId: string, programId: string): Promise<Response> {
   const input = await body(request);
-  const result = validateProgram(input.data);
+  const existing = await db.prepare(
+    'SELECT program_json, content_signature, revision, training_type, format_version FROM programs WHERE user_id = ? AND program_id = ?',
+  ).bind(userId, programId).first<ProgramRow>();
+
+  const existingProgram = existing ? JSON.parse(existing.program_json) as Program : undefined;
+  const knownType = existingProgram ? getTrainingType(existingProgram) : undefined;
+  const result = validateProgram(input.data, { knownTrainingType: knownType });
   if (!result.success || result.data.programId !== programId) return json({ error: '課表資料無效' }, 400);
+
   const program = result.data;
+  const trainingType = getTrainingType(program);
+  const cycleId = getCycleId(program);
+  const formatVer = programFormatVersion(program);
   const serialized = JSON.stringify(program);
   const signature = programContentSignature(program);
-  const existing = await db.prepare('SELECT program_json, content_signature, revision FROM programs WHERE user_id = ? AND program_id = ?')
-    .bind(userId, programId).first<ProgramRow>();
+
   if (existing?.program_json === serialized) return json({ data: program, revision: existing.revision });
-  if (existing && existing.content_signature !== signature) return json({ error: '原定課表內容不同' }, 409);
+
+  if (existing && existingProgram) {
+    const existingType = getTrainingType(existingProgram);
+    if (existingType !== trainingType) {
+      return json({ error: '課表類型不可變更' }, 409);
+    }
+    const existingFormatVer = Math.max(existing.format_version ?? 1, programFormatVersion(existingProgram));
+    if (formatVer < existingFormatVer) {
+      return json({ error: '雲端課表格式較新，請更新應用程式後再同步' }, 409);
+    }
+    if (!isRunningProgram(program) && existing.content_signature !== signature) {
+      return json({ error: '原定課表內容不同' }, 409);
+    }
+  }
+
   const now = new Date().toISOString();
   if (input.expectedRevision === null) {
-    const write = await db.prepare('INSERT OR IGNORE INTO programs (user_id, program_id, program_json, content_signature, revision, updated_at) VALUES (?, ?, ?, ?, 1, ?)')
-      .bind(userId, programId, serialized, signature, now).run();
+    const write = await db.prepare(
+      'INSERT OR IGNORE INTO programs (user_id, program_id, program_json, content_signature, revision, updated_at, cycle_id, training_type, format_version) VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?)',
+    ).bind(userId, programId, serialized, signature, now, cycleId, trainingType, formatVer).run();
     if (write.meta.changes !== 1) return json({ error: '雲端已有不同版本' }, 409);
     return json({ data: program, revision: 1 });
   }
-  const write = await db.prepare('UPDATE programs SET program_json = ?, revision = revision + 1, updated_at = ? WHERE user_id = ? AND program_id = ? AND revision = ? AND content_signature = ?')
-    .bind(serialized, now, userId, programId, input.expectedRevision, signature).run();
+
+  const write = isRunningProgram(program)
+    ? await db.prepare(
+      'UPDATE programs SET program_json = ?, content_signature = ?, revision = revision + 1, updated_at = ?, cycle_id = ?, training_type = ?, format_version = ? WHERE user_id = ? AND program_id = ? AND revision = ?',
+    ).bind(serialized, signature, now, cycleId, trainingType, formatVer, userId, programId, input.expectedRevision).run()
+    : await db.prepare(
+      'UPDATE programs SET program_json = ?, revision = revision + 1, updated_at = ?, cycle_id = ?, training_type = ?, format_version = ? WHERE user_id = ? AND program_id = ? AND revision = ? AND content_signature = ?',
+    ).bind(serialized, now, cycleId, trainingType, formatVer, userId, programId, input.expectedRevision, signature).run();
+
   if (write.meta.changes !== 1) return json({ error: '雲端版本已變更' }, 409);
   return json({ data: program, revision: input.expectedRevision + 1 });
 }
@@ -91,20 +149,36 @@ async function putRecord(request: Request, db: Database, userId: string, program
   if (!checked.success) return json({ error: '每日紀錄無效' }, 400);
   const record = checked.data.dailyRecords[0] as DailyRecord;
   if (record.programId !== programId || record.date !== date) return json({ error: '紀錄識別鍵不符' }, 400);
+
+  const recordType = record.recordType === 'running' ? 'running' : 'strength';
+  const formatVer = recordFormatVersion(record);
   const fingerprint = recordFingerprint(record);
-  const existing = await db.prepare('SELECT record_json, fingerprint, revision FROM daily_records WHERE user_id = ? AND program_id = ? AND date = ?')
-    .bind(userId, programId, date).first<RecordRow>();
+  const existing = await db.prepare(
+    'SELECT record_json, fingerprint, revision, record_type, format_version FROM daily_records WHERE user_id = ? AND program_id = ? AND date = ?',
+  ).bind(userId, programId, date).first<RecordRow>();
+
   if (existing?.fingerprint === fingerprint) return json({ data: JSON.parse(existing.record_json), revision: existing.revision });
+
+  if (existing) {
+    const existingRecord = JSON.parse(existing.record_json) as DailyRecord;
+    const existingFormatVer = Math.max(existing.format_version ?? 1, recordFormatVersion(existingRecord));
+    if (formatVer < existingFormatVer) {
+      return json({ error: '雲端紀錄格式較新，請更新應用程式後再同步' }, 409);
+    }
+  }
+
   const serialized = JSON.stringify(record);
   const now = new Date().toISOString();
   if (input.expectedRevision === null) {
-    const write = await db.prepare('INSERT OR IGNORE INTO daily_records (user_id, program_id, date, record_json, fingerprint, revision, updated_at) VALUES (?, ?, ?, ?, ?, 1, ?)')
-      .bind(userId, programId, date, serialized, fingerprint, now).run();
+    const write = await db.prepare(
+      'INSERT OR IGNORE INTO daily_records (user_id, program_id, date, record_json, fingerprint, revision, updated_at, record_type, format_version) VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?)',
+    ).bind(userId, programId, date, serialized, fingerprint, now, recordType, formatVer).run();
     if (write.meta.changes !== 1) return json({ error: '雲端已有不同版本' }, 409);
     return json({ data: record, revision: 1 });
   }
-  const write = await db.prepare('UPDATE daily_records SET record_json = ?, fingerprint = ?, revision = revision + 1, updated_at = ? WHERE user_id = ? AND program_id = ? AND date = ? AND revision = ?')
-    .bind(serialized, fingerprint, now, userId, programId, date, input.expectedRevision).run();
+  const write = await db.prepare(
+    'UPDATE daily_records SET record_json = ?, fingerprint = ?, revision = revision + 1, updated_at = ?, record_type = ?, format_version = ? WHERE user_id = ? AND program_id = ? AND date = ? AND revision = ?',
+  ).bind(serialized, fingerprint, now, recordType, formatVer, userId, programId, date, input.expectedRevision).run();
   if (write.meta.changes !== 1) return json({ error: '雲端版本已變更' }, 409);
   return json({ data: record, revision: input.expectedRevision + 1 });
 }

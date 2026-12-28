@@ -1,8 +1,10 @@
 import { plannedInstanceId } from './programs';
+import { isRunningProgram } from './types';
 import type { DailyExerciseRecord, DateOnly, Program } from './types';
 
 /** A fresh value on every read; editing the projection cannot change Program. */
 export function projectPlannedExercises(program: Program, date: DateOnly): DailyExerciseRecord[] {
+  if (isRunningProgram(program)) return [];
   return program.sessions
     .filter((session) => session.date === date)
     .flatMap((session) => session.exercises.map((exercise) => {

@@ -27,7 +27,35 @@ export const MUSCLE_LABELS: Readonly<Record<MuscleGroup, string>> = {
   glutes: '臀肌',
   adductors: '內收肌群',
 };
+
+export type TrainingType = 'strength' | 'running';
+
+export const RUNNING_PHASES = [
+  'warmup',
+  'coordination',
+  'plyometrics',
+  'drills',
+  'build_up',
+  'main',
+  'cooldown',
+] as const;
+
+export type RunningPhase = (typeof RUNNING_PHASES)[number];
+
+export const RUNNING_PHASE_LABELS: Readonly<Record<RunningPhase, string>> = {
+  warmup: '熱身',
+  coordination: '協調／繩梯',
+  plyometrics: '增強式跳躍',
+  drills: '跑姿操',
+  build_up: '漸速跑',
+  main: '主課表',
+  cooldown: '收操',
+};
+
 export type DateOnly = string; // An existing Gregorian date in YYYY-MM-DD form after validation.
+
+export type NumberOrRange = number | readonly [number, number];
+export type RestValue = NumberOrRange | string;
 
 export type SetGroup = Readonly<{
   sets: number;
@@ -51,15 +79,107 @@ export type PlannedSession = Readonly<{
   exercises: readonly PlannedExercise[];
 }>;
 
-export type Program = Readonly<{
+export type StrengthProgram = Readonly<{
   schemaVersion: 1;
   programId: string;
+  cycleId?: string;
+  trainingType?: 'strength';
+  planRevision?: number;
   name: string;
   goal: string;
   startDate: DateOnly;
   endDate: DateOnly;
   sessions: readonly PlannedSession[];
 }>;
+
+export type RunningSegment = Readonly<{
+  distanceM: NumberOrRange;
+  targetTimeSec?: NumberOrRange;
+  restAfterSec?: NumberOrRange;
+  recovery?: RestValue;
+  notes?: string;
+}>;
+
+export type RunningPlannedGroup = Readonly<{
+  sets: number;
+  reps: number;
+  distanceM?: NumberOrRange;
+  durationSec?: NumberOrRange;
+  targetTimeSec?: NumberOrRange;
+  effortPct?: NumberOrRange;
+  effortPctByRep?: readonly number[];
+  repRestSec?: RestValue;
+  setRestSec?: RestValue;
+  recovery?: RestValue;
+  segments?: readonly RunningSegment[];
+  notes?: string;
+}>;
+
+export type RunningPlannedExercise = Readonly<{
+  exerciseId: string;
+  exerciseKey: string;
+  name: string;
+  phase: RunningPhase;
+  plannedGroups: readonly RunningPlannedGroup[];
+  note?: string;
+  notes?: string;
+}>;
+
+export type RunningSourceActual = Readonly<{
+  distanceM?: NumberOrRange;
+  sets?: number;
+  reps?: number;
+  timesSec?: readonly number[];
+  repRestSec?: RestValue;
+  setRestSec?: RestValue;
+  recovery?: RestValue;
+  notes?: string;
+}>;
+
+export type RunningPlannedSession = Readonly<{
+  sessionId: string;
+  date: DateOnly;
+  title: string;
+  category?: string;
+  maxDurationMin?: number;
+  mainDistanceM?: number;
+  actual?: RunningSourceActual;
+  exercises: readonly RunningPlannedExercise[];
+}>;
+
+export type RunningProgram = Readonly<{
+  schemaVersion: 1;
+  programId: string;
+  cycleId?: string;
+  trainingType: 'running';
+  planRevision?: number;
+  name: string;
+  goal: string;
+  startDate: DateOnly;
+  endDate: DateOnly;
+  missingPlanDates?: readonly DateOnly[];
+  fieldNotes?: readonly string[];
+  categoryOverrides?: Readonly<Record<string, string>>;
+  sessions: readonly RunningPlannedSession[];
+}>;
+
+export type Program = StrengthProgram | RunningProgram;
+
+export function getTrainingType(program: Program): TrainingType {
+  return program.trainingType === 'running' ? 'running' : 'strength';
+}
+
+export function isRunningProgram(program: Program): program is RunningProgram {
+  return program.trainingType === 'running';
+}
+
+export function isStrengthProgram(program: Program): program is StrengthProgram {
+  return program.trainingType !== 'running';
+}
+
+export function getCycleId(program: Program): string {
+  return program.cycleId?.trim() ? program.cycleId : program.programId;
+}
 
 export type DailyExerciseRecord = Readonly<{
   instanceId: string;
@@ -73,6 +193,58 @@ export type DailyExerciseRecord = Readonly<{
   note?: string;
 }>;
 
+export type RunningActualSegment = Readonly<{
+  segmentIndex: number;
+  distanceM: number | null;
+  timeSec: number | null;
+  restAfterSec?: RestValue | null;
+  completed: boolean;
+  notes?: string;
+}>;
+
+export type RunningActualRep = Readonly<{
+  repId: string;
+  setIndex: number;
+  repIndex: number;
+  distanceM: number | null;
+  timeSec: number | null;
+  restSec?: RestValue | null;
+  completed: boolean;
+  skipped?: boolean;
+  segments?: readonly RunningActualSegment[];
+  notes?: string;
+}>;
+
+export type RunningExerciseRecord = Readonly<{
+  instanceId: string;
+  source: 'planned' | 'custom';
+  exerciseKey: string;
+  name: string;
+  phase: RunningPhase;
+  completed: boolean;
+  removedFromDay?: boolean;
+  reps: readonly RunningActualRep[];
+  plannedGroupsSnapshot?: readonly RunningPlannedGroup[];
+  note?: string;
+}>;
+
+export type RunningSessionRecord = Readonly<{
+  recordId: string;
+  source: 'planned' | 'unplanned';
+  sessionId?: string;
+  planRevision?: number;
+  importActualId?: string;
+  title: string;
+  category?: string;
+  status: 'in_progress' | 'completed';
+  plannedMainDistanceM?: number | null;
+  exercises: readonly RunningExerciseRecord[];
+  rawActual?: RunningSourceActual;
+  rawActualMatchesPlan?: boolean;
+  note?: string;
+  updatedAt: string;
+}>;
+
 export type SyncStatus =
   | 'local_only'
   | 'dirty'
@@ -84,7 +256,10 @@ export type SyncStatus =
 export type DailyRecord = Readonly<{
   programId: string;
   date: DateOnly;
+  recordType?: TrainingType;
+  formatVersion?: number;
   exercises: readonly DailyExerciseRecord[];
+  runningSessions?: readonly RunningSessionRecord[];
   updatedAt: string;
   localRevision: number;
   syncStatus: SyncStatus;

@@ -1,5 +1,6 @@
 import type { IDBPDatabase } from 'idb';
 import { compareProgramContent, programContentSignature } from '../../domain/programs';
+import { getCycleId, isRunningProgram } from '../../domain/types';
 import type { DailyRecord } from '../../domain/types';
 import type { SprintLogDb, StoredProgram } from '../../db/schema';
 import { parseBackupJson } from './format';
@@ -12,10 +13,12 @@ export type BackupItem = Readonly<{
   label: string;
   status: 'new' | 'identical' | 'conflict';
   contentConflict?: boolean;
+  localUnsynced?: boolean;
 }>;
 export type BackupPreview = Readonly<{
   data: BackupData;
   items: readonly BackupItem[];
+  hasUnsyncedConflicts: boolean;
 }>;
 
 function recordKey(record: Pick<DailyRecord, 'programId' | 'date'>): string {
@@ -23,6 +26,11 @@ function recordKey(record: Pick<DailyRecord, 'programId' | 'date'>): string {
 }
 
 function recordSignature(record: DailyRecord): string {
+  if (record.recordType === 'running') {
+    const rest: Record<string, unknown> = { ...record };
+    delete rest.syncStatus;
+    return JSON.stringify(rest);
+  }
   return JSON.stringify({
     programId: record.programId,
     date: record.date,
@@ -37,6 +45,7 @@ function recordSignature(record: DailyRecord): string {
       })),
       completed: exercise.completed,
       removedFromDay: exercise.removedFromDay ?? false,
+      ...(exercise.note !== undefined ? { note: exercise.note } : {}),
     })),
     updatedAt: record.updatedAt,
     localRevision: record.localRevision,
@@ -51,7 +60,13 @@ function compareRecord(existing: DailyRecord | undefined, incoming: DailyRecord)
 function compareBackupProgram(existing: StoredProgram | undefined, incoming: BackupData['programs'][number]): BackupItem['status'] {
   if (!existing) return 'new';
   return compareProgramContent(existing.program, incoming) === 'duplicate'
-    && existing.program.name === incoming.name && existing.program.goal === incoming.goal ? 'identical' : 'conflict';
+    && existing.program.name === incoming.name
+    && existing.program.goal === incoming.goal
+    && getCycleId(existing.program) === getCycleId(incoming)
+    && JSON.stringify(isRunningProgram(existing.program) ? existing.program.categoryOverrides ?? {} : {})
+      === JSON.stringify(isRunningProgram(incoming) ? incoming.categoryOverrides ?? {} : {})
+    ? 'identical'
+    : 'conflict';
 }
 
 export class BackupService {
@@ -62,11 +77,13 @@ export class BackupService {
     const programs = await transaction.objectStore('programs').getAll();
     const dailyRecords = await transaction.objectStore('dailyRecords').getAll();
     const active = await transaction.objectStore('settings').get('activeProgramId');
+    const activeCycle = await transaction.objectStore('settings').get('activeCycleId');
     await transaction.done;
     return {
       schemaVersion: 1,
       exportedAt: new Date().toISOString(),
       activeProgramId: active?.key === 'activeProgramId' ? active.value : null,
+      ...(activeCycle?.key === 'activeCycleId' ? { activeCycleId: activeCycle.value } : {}),
       programs: programs.map((entry) => entry.program),
       dailyRecords,
     };
@@ -83,24 +100,38 @@ export class BackupService {
     const items: BackupItem[] = [];
     for (const program of parsed.data.programs) {
       const existing = await transaction.objectStore('programs').get(program.programId);
+      const status = compareBackupProgram(existing, program);
+      const contentConflict = existing
+        ? (!isRunningProgram(program) && compareProgramContent(existing.program, program) === 'conflict')
+        : false;
       items.push({
         key: `program:${program.programId}`,
         programId: program.programId,
         kind: 'program',
         label: `${program.name}（${program.programId}）`,
-        status: compareBackupProgram(existing, program),
-        contentConflict: existing ? compareProgramContent(existing.program, program) === 'conflict' : false,
+        status,
+        contentConflict,
+        localUnsynced: status === 'conflict' && existing?.metadataSyncStatus === 'dirty',
       });
     }
     for (const record of parsed.data.dailyRecords) {
       const existing = await transaction.objectStore('dailyRecords').get([record.programId, record.date]);
+      const status = compareRecord(existing, record);
       items.push({
-        key: recordKey(record), programId: record.programId, kind: 'record', label: `${record.programId} · ${record.date}`,
-        status: compareRecord(existing, record),
+        key: recordKey(record),
+        programId: record.programId,
+        kind: 'record',
+        label: `${record.programId} · ${record.date}`,
+        status,
+        localUnsynced: status === 'conflict' && existing !== undefined && existing.syncStatus !== 'synced',
       });
     }
     await transaction.done;
-    return { data: parsed.data, items };
+    return {
+      data: parsed.data,
+      items,
+      hasUnsyncedConflicts: items.some((item) => item.localUnsynced),
+    };
   }
 
   async getCheckpoint(backupId: string): Promise<string | null> {
@@ -144,16 +175,18 @@ export class BackupService {
         const incoming = preview.data.programs.find((program) => `program:${program.programId}` === item.key)!;
         const existing = await programs.get(incoming.programId);
         if (compareBackupProgram(existing, incoming) !== item.status) throw new Error('本機資料已變更，請重新預覽備份');
-        if (item.status === 'conflict' && existing && compareProgramContent(existing.program, incoming) === 'conflict') {
+        if (item.status === 'conflict' && existing && !isRunningProgram(incoming) && compareProgramContent(existing.program, incoming) === 'conflict') {
           const priorRecords = await records.getAll(IDBKeyRange.bound([incoming.programId, '0000-01-01'], [incoming.programId, '9999-12-31']));
           if (priorRecords.some((record) => !selected.has(recordKey(record)))) {
             throw new Error('要替換週期，必須同時選擇該週期所有既有每日紀錄');
           }
         }
         const stored: StoredProgram = {
-          programId: incoming.programId, program: incoming,
+          programId: incoming.programId,
+          program: incoming,
           programHash: programContentSignature(incoming),
-          importedAt: new Date().toISOString(), metadataSyncStatus: 'dirty',
+          importedAt: new Date().toISOString(),
+          metadataSyncStatus: 'dirty',
         };
         await programs.put(stored);
         importedPrograms += 1;
@@ -164,7 +197,10 @@ export class BackupService {
         if (compareRecord(existing, incoming) !== item.status) throw new Error('本機資料已變更，請重新預覽備份');
         const storedProgram = await programs.get(incoming.programId);
         const backupProgram = preview.data.programs.find((program) => program.programId === incoming.programId)!;
-        if (!storedProgram || compareProgramContent(storedProgram.program, backupProgram) !== 'duplicate') {
+        if (!storedProgram) {
+          throw new Error('每日紀錄的週期尚未匯入，或內容與本機週期不同');
+        }
+        if (!isRunningProgram(backupProgram) && compareProgramContent(storedProgram.program, backupProgram) !== 'duplicate') {
           throw new Error('每日紀錄的週期尚未匯入，或內容與本機週期不同');
         }
         await records.put({ ...incoming, syncStatus: 'dirty' });
@@ -174,6 +210,13 @@ export class BackupService {
       const active = await settings.get('activeProgramId');
       if (!active && preview.data.activeProgramId && await programs.get(preview.data.activeProgramId)) {
         await settings.put({ key: 'activeProgramId', value: preview.data.activeProgramId });
+      }
+      const activeCycle = await settings.get('activeCycleId');
+      if (!activeCycle && preview.data.activeCycleId) {
+        const allStored = await programs.getAll();
+        if (allStored.some((entry) => getCycleId(entry.program) === preview.data.activeCycleId)) {
+          await settings.put({ key: 'activeCycleId', value: preview.data.activeCycleId });
+        }
       }
       await transaction.done;
       return { checkpointId, importedPrograms, importedRecords };

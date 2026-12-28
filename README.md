@@ -1,6 +1,6 @@
 # SprintLog
 
-單人使用、手機優先的重訓週期紀錄網站。支援十一種肌群課表匯入、每日紀錄、週進度、本機備份與 Cloudflare Workers + D1 + Zero Trust Access（`Cf-Access-Jwt-Assertion` JWT 驗證）正式部署。詳見[部署與遷移總覽](docs/deployment.md)、[Cloudflare 設定手冊](docs/cloudflare-setup.md)、[Workers Builds 自動部署手冊](docs/workers-builds.md)，以及歷次階段報告（[第一階段](docs/reports/2026-12-24-cloudflare-deployment.md)｜[第二階段](docs/reports/2026-12-24-cloudflare-production.md)｜[第三階段](docs/reports/2026-12-26-muscle-expansion.md)）。
+單人使用、手機優先的重訓週期紀錄網站。支援十一種肌群課表匯入、每日紀錄、週進度、本機備份與 Cloudflare Workers + D1 + Zero Trust Access（`Cf-Access-Jwt-Assertion` JWT 驗證）正式部署。詳見[部署與遷移總覽](docs/03_部署與維運/01_部署與遷移總覽.md)、[Cloudflare 設定手冊](docs/03_部署與維運/02_Cloudflare設定手冊.md)、[Workers Builds 自動部署手冊](docs/03_部署與維運/03_WorkersBuilds自動部署手冊.md)，以及歷次階段報告（[第一階段](docs/04_階段報告/01_2026-12-24_Cloudflare部署準備報告.md)｜[第二階段](docs/04_階段報告/02_2026-12-24_Cloudflare正式部署報告.md)｜[第三階段](docs/04_階段報告/03_2026-12-26_肌群擴充與自動部署準備報告.md)）。
 
 ## 本機啟動
 

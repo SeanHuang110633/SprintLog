@@ -2,24 +2,48 @@ import { useEffect, useRef, useState } from 'react';
 import type { ChangeEvent } from 'react';
 import { addCalendarDays, isDateWithinRange, isValidDateOnly, toTaipeiDateOnly } from '../../domain/dateOnly';
 import { plannedInstanceId } from '../../domain/programs';
-import { MUSCLE_LABELS } from '../../domain/types';
-import type { DailyExerciseRecord, Program } from '../../domain/types';
+import { isRunningProgram, isStrengthProgram, MUSCLE_LABELS } from '../../domain/types';
+import type { DailyExerciseRecord, DateOnly, Program, RunningProgram, StrengthProgram } from '../../domain/types';
 import { ExerciseForm } from './ExerciseForm';
+import { RunningDailySection } from './RunningDailySection';
 import type { ExerciseEdit } from './service';
 import { TrainingService } from './service';
 import { useDailyTraining } from './useDailyTraining';
 
 type Props = Readonly<{
   program: Program;
+  cyclePrograms?: readonly Program[];
+  selectedDate?: DateOnly;
   service: TrainingService;
   onUnsavedChange: (value: boolean) => void;
   onDateChange?: (date: string) => void;
   onRecordSaved?: () => void;
 }>;
 
-export function DailyPanel({ program, service, onUnsavedChange, onDateChange, onRecordSaved }: Props) {
-  const [date, setDate] = useState(() => toTaipeiDateOnly(new Date()));
+export function DailyPanel({
+  program,
+  cyclePrograms,
+  selectedDate: externalDate,
+  service,
+  onUnsavedChange,
+  onDateChange,
+  onRecordSaved,
+}: Props) {
+  const [internalDate, setInternalDate] = useState(() => externalDate ?? toTaipeiDateOnly(new Date()));
+  const date = externalDate ?? internalDate;
   const [unsaved, setUnsaved] = useState(false);
+
+  const programs = cyclePrograms && cyclePrograms.length > 0 ? cyclePrograms : [program];
+  const strengthPrograms = programs.filter(isStrengthProgram);
+  const runningPrograms = programs.filter(isRunningProgram);
+
+  const cycleRange = programs.reduce(
+    (range, item) => ({
+      startDate: item.startDate < range.startDate ? item.startDate : range.startDate,
+      endDate: item.endDate > range.endDate ? item.endDate : range.endDate,
+    }),
+    { startDate: programs[0].startDate, endDate: programs[0].endDate },
+  );
 
   useEffect(() => {
     const handler = (event: BeforeUnloadEvent) => {
@@ -40,9 +64,11 @@ export function DailyPanel({ program, service, onUnsavedChange, onDateChange, on
     if (!isValidDateOnly(next)) return;
     if (unsaved && !window.confirm('當日編輯尚未儲存，確定離開？')) return;
     markUnsaved(false);
-    setDate(next);
+    setInternalDate(next);
     onDateChange?.(next);
   }
+
+  const inCycleRange = isDateWithinRange(date, cycleRange);
 
   return <section className="panel" aria-labelledby="daily-heading">
     <h2 id="daily-heading">當日課表</h2>
@@ -52,15 +78,47 @@ export function DailyPanel({ program, service, onUnsavedChange, onDateChange, on
       <button type="button" className="subtle-button" onClick={() => navigate(addCalendarDays(date, 1))} aria-label="後一天">後一天 →</button>
       <button type="button" className="subtle-button" onClick={() => navigate(toTaipeiDateOnly(new Date()))}>返回今天</button>
     </div>
-    {!isDateWithinRange(date, program) ? <p className="notice">不在目前週期。請選擇 {program.startDate} ～ {program.endDate} 之間的日期，或切換週期。</p>
-      : <DailyContent key={`${program.programId}:${date}`} program={program} date={date} service={service}
-        onUnsavedChange={markUnsaved} onRecordSaved={onRecordSaved} />}
+    {!inCycleRange ? <p className="notice">不在目前週期。請選擇 {cycleRange.startDate} ～ {cycleRange.endDate} 之間的日期，或切換週期。</p>
+      : <>
+        {strengthPrograms.map((strengthProgram) => (
+          isDateWithinRange(date, strengthProgram) && (
+            <DailyContent
+              key={`${strengthProgram.programId}:${date}`}
+              program={strengthProgram}
+              hasRunningSibling={runningPrograms.some((rp) => isDateWithinRange(date, rp))}
+              date={date}
+              service={service}
+              onUnsavedChange={markUnsaved}
+              onRecordSaved={onRecordSaved}
+            />
+          )
+        ))}
+        {runningPrograms.map((runningProgram: RunningProgram) => (
+          isDateWithinRange(date, runningProgram) && (
+            <RunningDailySection
+              key={`${runningProgram.programId}:${date}`}
+              program={runningProgram}
+              date={date}
+              service={service}
+              onUnsavedChange={markUnsaved}
+              onRecordSaved={onRecordSaved}
+            />
+          )
+        ))}
+      </>}
   </section>;
 }
 
-type ContentProps = Readonly<Props & { date: string }>;
+type ContentProps = Readonly<{
+  program: StrengthProgram;
+  hasRunningSibling: boolean;
+  date: string;
+  service: TrainingService;
+  onUnsavedChange: (value: boolean) => void;
+  onRecordSaved?: () => void;
+}>;
 
-function DailyContent({ program, date, service, onUnsavedChange, onRecordSaved }: ContentProps) {
+function DailyContent({ program, hasRunningSibling, date, service, onUnsavedChange, onRecordSaved }: ContentProps) {
   const daily = useDailyTraining(service, program.programId, date, onRecordSaved);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
@@ -107,7 +165,9 @@ function DailyContent({ program, date, service, onUnsavedChange, onRecordSaved }
   if (!daily.view) return daily.error ? <p role="alert" className="error-box">{daily.error}</p> : <p role="status">正在載入當日課表…</p>;
 
   return <div className="daily-content">
-    {sessions.length === 0 && custom.length === 0 && <p className="notice">當天沒有課表。你仍可新增當日自訂訓練。</p>}
+    {sessions.length === 0 && custom.length === 0 && !hasRunningSibling && (
+      <p className="notice">當天沒有課表。你仍可新增當日自訂訓練。</p>
+    )}
     {sessions.map((session) => <section className="session-group" key={session.sessionId} aria-label={session.title}>
       <h3>{session.title}</h3>
       {session.exercises.map((planned) => {

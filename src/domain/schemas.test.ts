@@ -3,8 +3,8 @@ import { isValidDateOnly } from './dateOnly';
 import { compareProgramContent, plannedInstanceId, programContentSignature, withProgramMetadata } from './programs';
 import { parseProgramJson, validateProgram } from './schemas';
 import type { ProgramValidationError } from './schemas';
-import { MUSCLE_GROUPS, MUSCLE_LABELS } from './types';
-import type { PlannedExercise, PlannedSession, Program } from './types';
+import { isStrengthProgram, MUSCLE_GROUPS, MUSCLE_LABELS } from './types';
+import type { PlannedExercise, PlannedSession, StrengthProgram } from './types';
 
 const squat: PlannedExercise = {
   exerciseId: 'squat-1',
@@ -21,7 +21,7 @@ const firstSession: PlannedSession = {
   exercises: [squat],
 };
 
-const program: Program = {
+const program: StrengthProgram = {
   schemaVersion: 1,
   programId: '20261006-hypertrophy',
   name: '三週肌肥大訓練',
@@ -41,7 +41,9 @@ describe('program JSON validation', () => {
   it('accepts a valid plan and keeps the complete structure', () => {
     const result = parseProgramJson(JSON.stringify(program));
     expect(result.success).toBe(true);
-    if (result.success) expect(result.data.sessions[0].exercises[0].plannedGroups[0].weightKg).toBe(80);
+    if (result.success && isStrengthProgram(result.data)) {
+      expect(result.data.sessions[0].exercises[0].plannedGroups[0].weightKg).toBe(80);
+    }
   });
 
   it('checks real Gregorian dates, including century leap years', () => {
@@ -147,7 +149,7 @@ describe('program JSON validation', () => {
       adductors: '內收肌群',
     });
 
-    const allMusclesProgram: Program = {
+    const allMusclesProgram: StrengthProgram = {
       ...program,
       programId: 'all-11-muscles',
       sessions: [{
@@ -174,7 +176,7 @@ describe('program JSON validation', () => {
   });
 
   it('validates a minimal GPP-1 fixture containing calves, glutes, and adductors exercises', () => {
-    const gppFixture: Program = {
+    const gppFixture: StrengthProgram = {
       schemaVersion: 1,
       programId: 'gpp-1-minimal-fixture',
       name: 'GPP-1 最小驗證課表',

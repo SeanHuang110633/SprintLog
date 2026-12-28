@@ -2,7 +2,8 @@ import 'fake-indexeddb/auto';
 import { deleteDB, openDB } from 'idb';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { plannedInstanceId } from '../domain/programs';
-import type { Program } from '../domain/types';
+import { isStrengthProgram } from '../domain/types';
+import type { StrengthProgram } from '../domain/types';
 import { TrainingService } from '../features/training/service';
 import { openSprintLogDb } from './index';
 import { TrainingRepository } from './repository';
@@ -11,7 +12,7 @@ import type { SprintLogDb } from './schema';
 const date = '2026-10-06';
 const firstId = plannedInstanceId('lower-a', 'squat');
 const secondId = plannedInstanceId('lower-b', 'row');
-const plan: Program = {
+const plan: StrengthProgram = {
   schemaVersion: 1,
   programId: 'plan-a',
   name: '測試週期',
@@ -68,7 +69,8 @@ describe('IndexedDB daily records', () => {
   it('snapshots all same-day sessions and isolates actual groups from the plan', async () => {
     const projection = await service.getDailyView('plan-a', date);
     (projection.exercises[0].actualGroups[0] as { weightKg: number }).weightKg = 999;
-    expect((await repository.getProgram('plan-a'))?.sessions[0].exercises[0].plannedGroups[0].weightKg).toBe(80);
+    const storedBefore = await repository.getProgram('plan-a');
+    expect(storedBefore && isStrengthProgram(storedBefore) ? storedBefore.sessions[0].exercises[0].plannedGroups[0].weightKg : null).toBe(80);
     const saved = await service.editExercise('plan-a', date, firstId, {
       name: '窄站距深蹲', primaryMuscle: 'hamstrings', actualGroups: [{ sets: 2, reps: 6, weightKg: 95 }],
     });
@@ -77,7 +79,8 @@ describe('IndexedDB daily records', () => {
     expect(saved.localRevision).toBe(1);
     expect(saved.syncStatus).toBe('dirty');
     expect(saved.updatedAt).toMatch(/^\d{4}-\d\d-\d\dT/);
-    expect((await repository.getProgram('plan-a'))?.sessions[0].exercises[0].plannedGroups[0].weightKg).toBe(80);
+    const storedAfter = await repository.getProgram('plan-a');
+    expect(storedAfter && isStrengthProgram(storedAfter) ? storedAfter.sessions[0].exercises[0].plannedGroups[0].weightKg : null).toBe(80);
   });
 
   it('preserves edited groups when unchecking and survives reopening', async () => {

@@ -73,6 +73,8 @@ export function BackupPanel({ service, onImported, beforeImport, embedded = fals
   async function apply() {
     if (!preview || busy) return;
     if (beforeImport && !beforeImport()) return;
+    const overwritingUnsynced = preview.items.some((item) => selected.includes(item.key) && item.localUnsynced);
+    if (overwritingUnsynced && !window.confirm('選取項目包含本機尚未同步的修改，確定以備份內容覆蓋？')) return;
     setBusy(true);
     try {
       const result = await service.applyImport(preview, selected);
@@ -113,12 +115,15 @@ export function BackupPanel({ service, onImported, beforeImport, embedded = fals
       {preview && <div className="preview" aria-label="備份差異預覽">
         <h3>備份項目</h3>
         <p>新項目預設勾選；有差異的項目需由你逐筆選擇。相同項目會跳過。</p>
+        {preview.hasUnsyncedConflicts && (
+          <p className="notice">⚠ 部分有差異的項目在本機尚有未同步修改，覆蓋前請務必確認。</p>
+        )}
         {preview.items.map((item) => <label className="backup-item" key={item.key}>
           <input type="checkbox" checked={selected.includes(item.key)}
             disabled={item.kind === 'program' && item.status === 'identical'}
             onChange={(event) => setSelected((current) => event.target.checked
               ? [...current, item.key] : current.filter((key) => key !== item.key))} />
-          <span>{item.kind === 'program' ? '週期' : '每日紀錄'}：{item.label}（{item.status === 'new' ? '新增' : item.status === 'conflict' ? '有差異' : '相同'}）</span>
+          <span>{item.kind === 'program' ? '週期' : '每日紀錄'}：{item.label}（{item.status === 'new' ? '新增' : item.status === 'conflict' ? (item.localUnsynced ? '有差異 · 本機未同步' : '有差異') : '相同'}）</span>
         </label>)}
         <button type="button" onClick={apply} disabled={busy || selected.length === 0}>套用選取項目</button>
       </div>}

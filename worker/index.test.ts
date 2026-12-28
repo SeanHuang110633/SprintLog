@@ -3,7 +3,11 @@ import { DatabaseSync } from 'node:sqlite';
 import { exportJWK, generateKeyPair, SignJWT, type FetchImplementation, type JWK } from 'jose';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { projectPlannedExercises } from '../src/domain/dailyRecords';
-import type { DailyRecord, Program } from '../src/domain/types';
+import { projectRunningSession } from '../src/domain/running';
+import { parseProgramJson } from '../src/domain/schemas';
+import { isRunningProgram } from '../src/domain/types';
+import type { DailyRecord, Program, RunningProgram } from '../src/domain/types';
+import { SYNTHETIC_GPP1_RUNNING_RAW } from '../src/test/fixtures/gpp1Fixtures';
 import { ACCESS_JWT_HEADER } from './accessAuth';
 import { createWorker, type Env } from './index';
 
@@ -54,6 +58,7 @@ function setup(fetchImpl?: FetchImplementation) {
   const sqlite = new DatabaseSync(':memory:');
   sqlite.exec('PRAGMA foreign_keys = ON');
   sqlite.exec(readFileSync('migrations/0001_initial.sql', 'utf8'));
+  sqlite.exec(readFileSync('migrations/0002_running_support.sql', 'utf8'));
   const database = {
     prepare(sql: string) {
       const statement = sqlite.prepare(sql);
@@ -333,5 +338,83 @@ describe('Cloudflare Worker API with Access JWT and SQLite', () => {
       exercises: record.exercises.map((item) => ({ ...item, note: 'x'.repeat(501) })),
     };
     expect((await call('/api/records/test-cycle/2026-10-25', 'PUT', { expectedRevision: 1, data: overlongRecord })).status).toBe(400);
+  });
+
+  it('migrates 0001 legacy D1 rows to 0002 seamlessly and supports running programs, revisions, unknown fields, and downgrade protection', async () => {
+    // 1. Verify upgrade from 0001 with pre-existing strength data
+    const sqlite = new DatabaseSync(':memory:');
+    sqlite.exec('PRAGMA foreign_keys = ON');
+    sqlite.exec(readFileSync('migrations/0001_initial.sql', 'utf8'));
+    sqlite.prepare(
+      'INSERT INTO programs (user_id, program_id, program_json, content_signature, revision, updated_at) VALUES (?, ?, ?, ?, 1, ?)',
+    ).run('owner@example.com', program.programId, JSON.stringify(program), 'legacy-sig', '2026-10-25T12:00:00.000Z');
+    sqlite.exec(readFileSync('migrations/0002_running_support.sql', 'utf8'));
+    const migratedRow = sqlite.prepare(
+      'SELECT training_type, format_version FROM programs WHERE user_id = ? AND program_id = ?',
+    ).get('owner@example.com', program.programId) as { training_type: string; format_version: number };
+    expect(migratedRow).toEqual({ training_type: 'strength', format_version: 1 });
+
+    // 2. Full Worker running program + running record + revision + unknown fields + user isolation
+    const { call } = setup();
+    const parsed = parseProgramJson(JSON.stringify({
+      ...SYNTHETIC_GPP1_RUNNING_RAW,
+      cycleId: 'gpp1-2026-11-30',
+      customCoachMeta: 'preserve-me',
+    }));
+    if (!parsed.success || !isRunningProgram(parsed.data)) throw new Error('expected running program');
+    const runningProgram: RunningProgram = parsed.data;
+
+    expect((await call(`/api/programs/${runningProgram.programId}`, 'PUT', {
+      expectedRevision: null,
+      data: runningProgram,
+    })).status).toBe(200);
+
+    // Running plan revision update succeeds with matching expectedRevision
+    const revisedRunning: RunningProgram = {
+      ...runningProgram,
+      planRevision: 2,
+      sessions: runningProgram.sessions.map((s) => s.date === '2026-12-31' ? { ...s, title: 'Run B｜200m 重複跑（修訂）' } : s),
+    };
+    const revRes = await call(`/api/programs/${runningProgram.programId}`, 'PUT', {
+      expectedRevision: 1,
+      data: revisedRunning,
+    });
+    expect(revRes.status).toBe(200);
+    expect((await revRes.json()).revision).toBe(2);
+
+    // Running daily record with 12/24 actual + custom unknown field
+    const dec24 = runningProgram.sessions.find((s) => s.date === '2026-12-24')!;
+    const runSession = projectRunningSession(runningProgram, dec24, { applySourceActual: true });
+    const runRecord: DailyRecord & { extraDeviceTag?: string } = {
+      programId: runningProgram.programId,
+      date: '2026-12-24',
+      recordType: 'running',
+      formatVersion: 2,
+      exercises: [],
+      runningSessions: [runSession],
+      extraDeviceTag: 'iphone-safari',
+      updatedAt: '2026-12-24T12:00:00.000Z',
+      localRevision: 1,
+      syncStatus: 'dirty',
+    };
+    expect((await call(`/api/records/${runningProgram.programId}/2026-12-24`, 'PUT', {
+      expectedRevision: null,
+      data: runRecord,
+    })).status).toBe(200);
+
+    const ownerSnap = await (await call('/api/snapshot')).json();
+    expect(ownerSnap.programs[0].data.customCoachMeta).toBe('preserve-me');
+    expect(ownerSnap.records[0].data.extraDeviceTag).toBe('iphone-safari');
+    expect(ownerSnap.records[0].data.runningSessions[0].rawActual.timesSec).toEqual([25, 23, 22, 21, 21]);
+
+    // Different user sees nothing
+    const otherSnap = await (await call('/api/snapshot', 'GET', undefined, 'other@example.com')).json();
+    expect(otherSnap.programs).toEqual([]);
+    expect(otherSnap.records).toEqual([]);
+
+    // Old client trying to downgrade a v2 strength program (stripping cycleId) is blocked with 409
+    const v2Strength: Program = { ...program, cycleId: 'shared-cycle' };
+    expect((await call('/api/programs/test-cycle', 'PUT', { expectedRevision: null, data: v2Strength })).status).toBe(200);
+    expect((await call('/api/programs/test-cycle', 'PUT', { expectedRevision: 1, data: program })).status).toBe(409);
   });
 });

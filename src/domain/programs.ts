@@ -1,4 +1,5 @@
 import { programMetadataSchema } from './schemas';
+import { isRunningProgram } from './types';
 import type { Program } from './types';
 
 /** The tuple encoding keeps ("ab", "c") distinct from ("a", "bc"). */
@@ -7,9 +8,21 @@ export function plannedInstanceId(sessionId: string, exerciseId: string): string
 }
 
 /** Only editable metadata can change; planned sessions remain the same objects. */
-export function withProgramMetadata(program: Program, metadata: Pick<Program, 'name' | 'goal'>): Program {
+export function withProgramMetadata<T extends Program>(program: T, metadata: Pick<Program, 'name' | 'goal'>): T {
   const parsed = programMetadataSchema.parse(metadata);
   return { ...program, name: parsed.name, goal: parsed.goal };
+}
+
+function canonicalize(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(canonicalize);
+  if (value && typeof value === 'object') {
+    const entries = Object.entries(value as Record<string, unknown>)
+      .filter(([, v]) => v !== undefined)
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([k, v]) => [k, canonicalize(v)]);
+    return Object.fromEntries(entries);
+  }
+  return value;
 }
 
 /**
@@ -18,6 +31,16 @@ export function withProgramMetadata(program: Program, metadata: Pick<Program, 'n
  * to the plan. Editable name and goal are deliberately excluded.
  */
 export function programContentSignature(program: Program): string {
+  if (isRunningProgram(program)) {
+    const rest: Record<string, unknown> = { ...program };
+    delete rest.name;
+    delete rest.goal;
+    delete rest.cycleId;
+    delete rest.planRevision;
+    delete rest.categoryOverrides;
+    return JSON.stringify(canonicalize(rest));
+  }
+
   return JSON.stringify({
     schemaVersion: program.schemaVersion,
     programId: program.programId,
@@ -37,6 +60,7 @@ export function programContentSignature(program: Program): string {
           reps: group.reps,
           weightKg: group.weightKg,
         })),
+        ...(exercise.note !== undefined ? { note: exercise.note } : {}),
       })),
     })),
   });

@@ -1,5 +1,6 @@
 import { isDateWithinRange } from './dateOnly';
 import type { DateRange } from './dateOnly';
+import { isRunningProgram } from './types';
 import type { DailyExerciseRecord, DailyRecord, Program, SetGroup } from './types';
 
 export function isCountedExercise(exercise: DailyExerciseRecord): boolean {
@@ -28,8 +29,10 @@ export function getVolumeLoadByExercise(exercise: DailyExerciseRecord): number |
 
 /** Any uncalculable completed exercise makes the weekly total N/A. */
 export function getWeeklyVolumeLoad(program: Program, records: readonly DailyRecord[], week: DateRange): number | null {
+  if (isRunningProgram(program)) return 0;
   let total = 0;
   for (const record of records) {
+    if (record.recordType === 'running') continue;
     if (record.programId !== program.programId
       || !isDateWithinRange(record.date, week)
       || !isDateWithinRange(record.date, program)) continue;

@@ -9,3 +9,4 @@ client_secret_*.json
 .DS_Store
 .wrangler/
 .dev.vars
+docs/06_課表範本/

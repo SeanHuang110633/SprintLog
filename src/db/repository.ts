@@ -2,9 +2,20 @@ import type { IDBPDatabase } from 'idb';
 import { isDateWithinRange, isValidDateOnly } from '../domain/dateOnly';
 import { projectPlannedExercises } from '../domain/dailyRecords';
 import { compareProgramContent, programContentSignature, withProgramMetadata } from '../domain/programs';
+import { projectRunningSession, stableSourceActualId } from '../domain/running';
 import { validateProgram } from '../domain/schemas';
-import type { DailyExerciseRecord, DailyRecord, DateOnly, Program, SyncStatus } from '../domain/types';
-import type { SprintLogDb, StoredProgram, SyncBaseline, CloudVersion } from './schema';
+import { getCycleId, getTrainingType, isRunningProgram } from '../domain/types';
+import type {
+  DailyExerciseRecord,
+  DailyRecord,
+  DateOnly,
+  Program,
+  RunningPlannedSession,
+  RunningProgram,
+  RunningSessionRecord,
+  SyncStatus,
+} from '../domain/types';
+import type { CloudVersion, SprintLogDb, StoredProgram, SyncBaseline } from './schema';
 
 export type DailyView = Readonly<{
   programId: string;
@@ -13,7 +24,92 @@ export type DailyView = Readonly<{
   record: DailyRecord | null;
 }>;
 
+export type RunningDailyView = Readonly<{
+  programId: string;
+  date: DateOnly;
+  plannedSessions: readonly RunningPlannedSession[];
+  isMissingPlanDate: boolean;
+  sessions: readonly RunningSessionRecord[];
+  record: DailyRecord | null;
+}>;
+
+export type CycleSummary = Readonly<{
+  cycleId: string;
+  name: string;
+  startDate: DateOnly;
+  endDate: DateOnly;
+  programs: readonly StoredProgram[];
+}>;
+
 export type ImportResult = 'new' | 'duplicate' | 'conflict';
+
+export type ProgramApplyOptions = Readonly<{
+  cycleId?: string;
+  importSourceActuals?: boolean;
+  allowPlanUpdate?: boolean;
+  resolveActualConflict?: 'keep_existing' | 'overwrite';
+  now?: Date;
+}>;
+
+export type ProgramApplyResult = Readonly<{
+  status: 'new' | 'updated' | 'duplicate' | 'conflict';
+  program: Program;
+  checkpointId?: string;
+  importedActuals: number;
+  skippedActualConflicts: readonly DateOnly[];
+}>;
+
+export function groupProgramsByCycle(programs: readonly StoredProgram[]): readonly CycleSummary[] {
+  const map = new Map<string, StoredProgram[]>();
+  for (const entry of programs) {
+    const cycleId = getCycleId(entry.program);
+    const list = map.get(cycleId) ?? [];
+    list.push(entry);
+    map.set(cycleId, list);
+  }
+  return Array.from(map.entries()).map(([cycleId, members]) => {
+    const sorted = [...members].sort((a, b) => {
+      const aStrength = getTrainingType(a.program) === 'strength' ? 0 : 1;
+      const bStrength = getTrainingType(b.program) === 'strength' ? 0 : 1;
+      if (aStrength !== bStrength) return aStrength - bStrength;
+      return a.importedAt.localeCompare(b.importedAt);
+    });
+    const primary = sorted[0].program;
+    let startDate = primary.startDate;
+    let endDate = primary.endDate;
+    for (const item of sorted) {
+      if (item.program.startDate < startDate) startDate = item.program.startDate;
+      if (item.program.endDate > endDate) endDate = item.program.endDate;
+    }
+    const baseName = primary.name.includes('｜') && sorted.length > 1
+      ? primary.name.split('｜')[0].trim() || primary.name
+      : primary.name;
+    return {
+      cycleId,
+      name: baseName,
+      startDate,
+      endDate,
+      programs: sorted,
+    };
+  });
+}
+
+function mergeRunningRecordSessions(
+  program: RunningProgram,
+  date: DateOnly,
+  existing: DailyRecord | null,
+): RunningSessionRecord[] {
+  const planned = program.sessions.filter((session) => session.date === date);
+  const existingSessions = existing?.runningSessions ? structuredClone([...existing.runningSessions]) : [];
+  const existingSessionIds = new Set(existingSessions.map((item) => item.sessionId).filter(Boolean));
+  const merged = [...existingSessions];
+  for (const session of planned) {
+    if (!existingSessionIds.has(session.sessionId)) {
+      merged.push(projectRunningSession(program, session, { applySourceActual: false }));
+    }
+  }
+  return merged;
+}
 
 export class TrainingRepository {
   constructor(private readonly db: IDBPDatabase<SprintLogDb>) {}
@@ -45,12 +141,229 @@ export class TrainingRepository {
     }
   }
 
+  /**
+   * Atomically apply a validated program (strength or running), creating a pre-import snapshot,
+   * preserving cycle association, handling idempotent re-imports, plan revisions, and source actuals.
+   */
+  async applyProgramImport(input: Program, options: ProgramApplyOptions = {}): Promise<ProgramApplyResult> {
+    const now = options.now ?? new Date();
+    const existingAll = await this.listPrograms();
+    const previousEntry = existingAll.find((entry) => entry.programId === input.programId);
+    const knownType = previousEntry ? getTrainingType(previousEntry.program) : undefined;
+    const revalidated = validateProgram(input, { knownTrainingType: knownType });
+    if (!revalidated.success) {
+      throw new Error(`課表驗證失敗：${revalidated.errors[0]?.path ?? '$'}：${revalidated.errors[0]?.reason ?? ''}`);
+    }
+
+    const baseProgram = revalidated.data;
+    const targetCycleId = options.cycleId?.trim()
+      || (previousEntry ? getCycleId(previousEntry.program) : undefined)
+      || baseProgram.cycleId?.trim()
+      || undefined;
+
+    const incomingProgram: Program = targetCycleId && targetCycleId !== baseProgram.programId
+      ? { ...baseProgram, cycleId: targetCycleId }
+      : (baseProgram.cycleId ? baseProgram : baseProgram);
+
+    const comparison = compareProgramContent(previousEntry?.program, incomingProgram);
+    const sameCycle = !previousEntry || getCycleId(previousEntry.program) === getCycleId(incomingProgram);
+    const sameMeta = !previousEntry
+      || (previousEntry.program.name === incomingProgram.name && previousEntry.program.goal === incomingProgram.goal);
+
+    // Check if there are any unimported source actuals even on duplicate program
+    const runningIncoming = isRunningProgram(incomingProgram) ? incomingProgram : null;
+    const sessionsWithActual = runningIncoming && options.importSourceActuals !== false
+      ? runningIncoming.sessions.filter((session) => session.actual !== undefined)
+      : [];
+
+    if (comparison === 'conflict' && !options.allowPlanUpdate) {
+      return {
+        status: 'conflict',
+        program: incomingProgram,
+        importedActuals: 0,
+        skippedActualConflicts: [],
+      };
+    }
+
+    // Check exact idempotent re-import (no writes, no dirty mark, no unnecessary snapshot)
+    if (comparison === 'duplicate' && sameCycle && sameMeta && previousEntry) {
+      let hasUnimportedActual = false;
+      for (const session of sessionsWithActual) {
+        const existingRec = await this.db.get('dailyRecords', [incomingProgram.programId, session.date]);
+        const expectedActualId = stableSourceActualId(incomingProgram.programId, session.sessionId);
+        const alreadyHas = existingRec?.runningSessions?.some(
+          (item) => item.importActualId === expectedActualId || item.sessionId === session.sessionId,
+        );
+        if (!alreadyHas) {
+          hasUnimportedActual = true;
+          break;
+        }
+      }
+      if (!hasUnimportedActual) {
+        return {
+          status: 'duplicate',
+          program: previousEntry.program,
+          importedActuals: 0,
+          skippedActualConflicts: [],
+        };
+      }
+    }
+
+    // Create durable pre-import checkpoint snapshot before any writes
+    const checkpointId = crypto.randomUUID();
+    const [allPrograms, allRecords, activeSetting, activeCycleSetting] = await Promise.all([
+      this.db.getAll('programs'),
+      this.db.getAll('dailyRecords'),
+      this.db.get('settings', 'activeProgramId'),
+      this.db.get('settings', 'activeCycleId'),
+    ]);
+    const checkpointPayload = {
+      schemaVersion: 1,
+      exportedAt: now.toISOString(),
+      activeProgramId: activeSetting?.key === 'activeProgramId' ? activeSetting.value : null,
+      ...(activeCycleSetting?.key === 'activeCycleId' ? { activeCycleId: activeCycleSetting.value } : {}),
+      programs: allPrograms.map((entry) => entry.program),
+      dailyRecords: allRecords,
+    };
+    const cpTx = this.db.transaction('backupSnapshots', 'readwrite');
+    await cpTx.store.put({
+      backupId: checkpointId,
+      createdAt: now.toISOString(),
+      json: JSON.stringify(checkpointPayload, null, 2),
+    });
+    await cpTx.done;
+
+    const nextPlanRevision = comparison === 'conflict'
+      ? ((previousEntry?.program.planRevision ?? 1) + 1)
+      : (previousEntry?.program.planRevision ?? incomingProgram.planRevision ?? 1);
+
+    let finalProgram: Program = incomingProgram;
+    if (isRunningProgram(incomingProgram)) {
+      const prevRunning = previousEntry && isRunningProgram(previousEntry.program) ? previousEntry.program : null;
+      finalProgram = {
+        ...incomingProgram,
+        planRevision: nextPlanRevision,
+        ...(prevRunning?.categoryOverrides ? {
+          categoryOverrides: { ...prevRunning.categoryOverrides, ...incomingProgram.categoryOverrides },
+        } : {}),
+      };
+    } else if (comparison === 'conflict') {
+      finalProgram = { ...incomingProgram, planRevision: nextPlanRevision };
+    }
+
+    const transaction = this.db.transaction(['programs', 'dailyRecords', 'settings'], 'readwrite');
+    let importedActuals = 0;
+    const skippedActualConflicts: DateOnly[] = [];
+    try {
+      const programStore = transaction.objectStore('programs');
+      const recordStore = transaction.objectStore('dailyRecords');
+      const settingsStore = transaction.objectStore('settings');
+
+      const stored: StoredProgram = {
+        programId: finalProgram.programId,
+        program: finalProgram,
+        programHash: programContentSignature(finalProgram),
+        importedAt: previousEntry?.importedAt ?? now.toISOString(),
+        metadataSyncStatus: 'dirty',
+      };
+      await programStore.put(stored);
+
+      // Import source actuals idempotently without overwriting edited records unless explicitly requested
+      if (isRunningProgram(finalProgram) && options.importSourceActuals !== false) {
+        for (const session of finalProgram.sessions) {
+          if (!session.actual) continue;
+          const expectedActualId = stableSourceActualId(finalProgram.programId, session.sessionId);
+          const existingRec = await recordStore.get([finalProgram.programId, session.date]);
+          const existingSessions = existingRec?.runningSessions ?? [];
+          const sameSessionIdx = existingSessions.findIndex(
+            (item) => item.importActualId === expectedActualId || item.sessionId === session.sessionId,
+          );
+
+          if (sameSessionIdx >= 0) {
+            const existingSession = existingSessions[sameSessionIdx];
+            const projected = projectRunningSession(finalProgram, session, { applySourceActual: true, now });
+            const sameContent = JSON.stringify({
+              exercises: existingSession.exercises,
+              rawActual: existingSession.rawActual,
+              note: existingSession.note,
+              status: existingSession.status,
+            }) === JSON.stringify({
+              exercises: projected.exercises,
+              rawActual: projected.rawActual,
+              note: projected.note,
+              status: projected.status,
+            });
+            if (sameContent) continue;
+            if (options.resolveActualConflict !== 'overwrite') {
+              skippedActualConflicts.push(session.date);
+              continue;
+            }
+            const nextSessions = existingSessions.map((item, idx) => idx === sameSessionIdx ? projected : item);
+            await recordStore.put({
+              programId: finalProgram.programId,
+              date: session.date,
+              recordType: 'running',
+              formatVersion: 2,
+              exercises: [],
+              runningSessions: nextSessions,
+              updatedAt: now.toISOString(),
+              localRevision: (existingRec?.localRevision ?? 0) + 1,
+              syncStatus: 'dirty',
+            });
+            importedActuals += 1;
+            continue;
+          }
+
+          const projected = projectRunningSession(finalProgram, session, { applySourceActual: true, now });
+          await recordStore.put({
+            programId: finalProgram.programId,
+            date: session.date,
+            recordType: 'running',
+            formatVersion: 2,
+            exercises: [],
+            runningSessions: [...existingSessions, projected],
+            updatedAt: now.toISOString(),
+            localRevision: (existingRec?.localRevision ?? 0) + 1,
+            syncStatus: 'dirty',
+          });
+          importedActuals += 1;
+        }
+      }
+
+      const active = await settingsStore.get('activeProgramId');
+      if (!active) {
+        await settingsStore.put({ key: 'activeProgramId', value: finalProgram.programId });
+      }
+      const activeCycle = await settingsStore.get('activeCycleId');
+      if (!activeCycle) {
+        await settingsStore.put({ key: 'activeCycleId', value: getCycleId(finalProgram) });
+      }
+
+      await transaction.done;
+      return {
+        status: previousEntry ? (comparison === 'conflict' ? 'updated' : (sameCycle && sameMeta ? 'duplicate' : 'updated')) : 'new',
+        program: finalProgram,
+        checkpointId,
+        importedActuals,
+        skippedActualConflicts,
+      };
+    } catch (error) {
+      try { transaction.abort(); } catch { /* Already completed or aborted. */ }
+      await transaction.done.catch(() => undefined);
+      throw error;
+    }
+  }
+
   async getProgram(programId: string): Promise<Program | null> {
     return (await this.db.get('programs', programId))?.program ?? null;
   }
 
   async listPrograms(): Promise<readonly StoredProgram[]> {
     return this.db.getAll('programs');
+  }
+
+  async listCycles(): Promise<readonly CycleSummary[]> {
+    return groupProgramsByCycle(await this.listPrograms());
   }
 
   async listAllDailyRecords(): Promise<readonly DailyRecord[]> {
@@ -141,14 +454,36 @@ export class TrainingRepository {
   async setActiveProgramId(programId: string): Promise<void> {
     const transaction = this.db.transaction(['programs', 'settings'], 'readwrite');
     try {
-      if (!await transaction.objectStore('programs').get(programId)) throw new Error('找不到週期');
+      const entry = await transaction.objectStore('programs').get(programId);
+      if (!entry) throw new Error('找不到週期');
       await transaction.objectStore('settings').put({ key: 'activeProgramId', value: programId });
+      await transaction.objectStore('settings').put({ key: 'activeCycleId', value: getCycleId(entry.program) });
       await transaction.done;
     } catch (error) {
       try { transaction.abort(); } catch { /* Already completed or aborted. */ }
       await transaction.done.catch(() => undefined);
       throw error;
     }
+  }
+
+  async getActiveCycleId(): Promise<string | null> {
+    const setting = await this.db.get('settings', 'activeCycleId');
+    if (setting?.key === 'activeCycleId') return setting.value;
+    const activeProgramId = await this.getActiveProgramId();
+    if (!activeProgramId) return null;
+    const program = await this.getProgram(activeProgramId);
+    return program ? getCycleId(program) : null;
+  }
+
+  async setActiveCycleId(cycleId: string): Promise<void> {
+    const all = await this.listPrograms();
+    const members = all.filter((entry) => getCycleId(entry.program) === cycleId);
+    if (members.length === 0) throw new Error('找不到週期');
+    const primary = members.find((entry) => getTrainingType(entry.program) === 'strength') ?? members[0];
+    const transaction = this.db.transaction('settings', 'readwrite');
+    await transaction.store.put({ key: 'activeCycleId', value: cycleId });
+    await transaction.store.put({ key: 'activeProgramId', value: primary.programId });
+    await transaction.done;
   }
 
   async getSpreadsheetId(): Promise<string | null> {
@@ -193,6 +528,36 @@ export class TrainingRepository {
     }
   }
 
+  async updateRunningCategoryOverride(programId: string, sessionId: string, category: string): Promise<StoredProgram> {
+    const trimmed = category.trim();
+    if (!trimmed) throw new Error('分類名稱不可為空白');
+    const transaction = this.db.transaction('programs', 'readwrite');
+    try {
+      const store = transaction.objectStore('programs');
+      const previous = await store.get(programId);
+      if (!previous || !isRunningProgram(previous.program)) throw new Error('找不到跑動課表');
+      const updatedProgram: RunningProgram = {
+        ...previous.program,
+        categoryOverrides: {
+          ...previous.program.categoryOverrides,
+          [sessionId]: trimmed,
+        },
+      };
+      const updated: StoredProgram = {
+        ...previous,
+        program: updatedProgram,
+        metadataSyncStatus: 'dirty',
+      };
+      await store.put(updated);
+      await transaction.done;
+      return updated;
+    } catch (error) {
+      try { transaction.abort(); } catch { /* Already completed or aborted. */ }
+      await transaction.done.catch(() => undefined);
+      throw error;
+    }
+  }
+
   async getDailyRecord(programId: string, date: DateOnly): Promise<DailyRecord | null> {
     this.assertDate(date);
     return (await this.db.get('dailyRecords', [programId, date])) ?? null;
@@ -203,6 +568,15 @@ export class TrainingRepository {
     this.assertDate(endDate);
     if (startDate > endDate) throw new RangeError('結束日期不可早於開始日期');
     return this.db.getAll('dailyRecords', IDBKeyRange.bound([programId, startDate], [programId, endDate]));
+  }
+
+  async listCycleDailyRecords(
+    programIds: readonly string[],
+    startDate: DateOnly,
+    endDate: DateOnly,
+  ): Promise<readonly DailyRecord[]> {
+    const lists = await Promise.all(programIds.map((id) => this.listDailyRecords(id, startDate, endDate)));
+    return lists.flat();
   }
 
   async getWeeklyProgressExpanded(): Promise<boolean> {
@@ -241,6 +615,26 @@ export class TrainingRepository {
     };
   }
 
+  async getRunningDailyView(programId: string, date: DateOnly): Promise<RunningDailyView> {
+    this.assertDate(date);
+    const transaction = this.db.transaction(['programs', 'dailyRecords'], 'readonly');
+    const program = (await transaction.objectStore('programs').get(programId))?.program;
+    if (!program || !isRunningProgram(program)) throw new Error('找不到跑動課表');
+    this.assertInProgram(date, program);
+    const record = (await transaction.objectStore('dailyRecords').get([programId, date])) ?? null;
+    await transaction.done;
+    const plannedSessions = program.sessions.filter((session) => session.date === date);
+    const isMissingPlanDate = Boolean(program.missingPlanDates?.includes(date));
+    return {
+      programId,
+      date,
+      plannedSessions,
+      isMissingPlanDate,
+      sessions: mergeRunningRecordSessions(program, date, record),
+      record,
+    };
+  }
+
   /** Mutation is synchronous so the transaction stays active until put commits. */
   async updateDailyRecord(
     programId: string,
@@ -262,6 +656,44 @@ export class TrainingRepository {
         programId,
         date,
         exercises,
+        updatedAt: now.toISOString(),
+        localRevision: (previous?.localRevision ?? 0) + 1,
+        syncStatus: 'dirty',
+      };
+      await store.put(record);
+      await transaction.done;
+      return record;
+    } catch (error) {
+      try { transaction.abort(); } catch { /* Already completed or aborted. */ }
+      await transaction.done.catch(() => undefined);
+      throw error;
+    }
+  }
+
+  /** Synchronous mutation for running daily records (supports multiple sessions per day and unplanned logging). */
+  async updateRunningDailyRecord(
+    programId: string,
+    date: DateOnly,
+    mutate: (sessions: readonly RunningSessionRecord[]) => readonly RunningSessionRecord[],
+    now = new Date(),
+  ): Promise<DailyRecord> {
+    this.assertDate(date);
+    const transaction = this.db.transaction(['programs', 'dailyRecords'], 'readwrite');
+    try {
+      const program = (await transaction.objectStore('programs').get(programId))?.program;
+      if (!program || !isRunningProgram(program)) throw new Error('找不到跑動課表');
+      this.assertInProgram(date, program);
+      const store = transaction.objectStore('dailyRecords');
+      const previous = await store.get([programId, date]);
+      const source = mergeRunningRecordSessions(program, date, previous ?? null);
+      const runningSessions = structuredClone(mutate(structuredClone(source)));
+      const record: DailyRecord = {
+        programId,
+        date,
+        recordType: 'running',
+        formatVersion: 2,
+        exercises: [],
+        runningSessions,
         updatedAt: now.toISOString(),
         localRevision: (previous?.localRevision ?? 0) + 1,
         syncStatus: 'dirty',

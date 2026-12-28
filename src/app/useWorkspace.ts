@@ -1,17 +1,25 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { openSprintLogDb } from '../db';
-import { TrainingRepository } from '../db/repository';
+import { groupProgramsByCycle, TrainingRepository } from '../db/repository';
+import type { CycleSummary } from '../db/repository';
 import type { StoredProgram } from '../db/schema';
+import { getCycleId, getTrainingType } from '../domain/types';
 import { ProgramService } from '../features/programs/service';
 import { TrainingService } from '../features/training/service';
 import { BackupService } from '../features/backup/service';
 
-type Services = Readonly<{ programs: ProgramService; training: TrainingService; backup: BackupService; repository: TrainingRepository }>;
+type Services = Readonly<{
+  programs: ProgramService;
+  training: TrainingService;
+  backup: BackupService;
+  repository: TrainingRepository;
+}>;
 
 export function useWorkspace() {
   const [services, setServices] = useState<Services | null>(null);
   const [programs, setPrograms] = useState<readonly StoredProgram[]>([]);
   const [activeProgramId, setActiveProgramId] = useState<string | null>(null);
+  const [activeCycleId, setActiveCycleId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -22,11 +30,25 @@ export function useWorkspace() {
       close = () => db.close();
       const repository = new TrainingRepository(db);
       const programService = new ProgramService(repository);
-      const [all, selected] = await Promise.all([programService.listPrograms(), programService.getActiveProgramId()]);
+      const [all, selectedProgram, selectedCycle] = await Promise.all([
+        programService.listPrograms(),
+        programService.getActiveProgramId(),
+        programService.getActiveCycleId(),
+      ]);
       if (!active) return;
-      setServices({ programs: programService, training: new TrainingService(repository), backup: new BackupService(db), repository });
+      const fallbackProgram = all.find((entry) => entry.programId === selectedProgram) ?? all[0] ?? null;
+      const resolvedCycleId = selectedCycle && all.some((entry) => getCycleId(entry.program) === selectedCycle)
+        ? selectedCycle
+        : (fallbackProgram ? getCycleId(fallbackProgram.program) : null);
+      setServices({
+        programs: programService,
+        training: new TrainingService(repository),
+        backup: new BackupService(db),
+        repository,
+      });
       setPrograms(all);
-      setActiveProgramId(selected ?? all[0]?.programId ?? null);
+      setActiveProgramId(fallbackProgram?.programId ?? null);
+      setActiveCycleId(resolvedCycleId);
     }).catch((reason: unknown) => {
       if (active) setError(reason instanceof Error ? reason.message : '無法開啟本機資料庫');
     });
@@ -35,12 +57,48 @@ export function useWorkspace() {
 
   const refresh = useCallback(async () => {
     if (!services) return;
-    const [all, selected] = await Promise.all([
-      services.programs.listPrograms(), services.programs.getActiveProgramId(),
+    const [all, selectedProgram, selectedCycle] = await Promise.all([
+      services.programs.listPrograms(),
+      services.programs.getActiveProgramId(),
+      services.programs.getActiveCycleId(),
     ]);
+    const fallbackProgram = all.find((entry) => entry.programId === selectedProgram) ?? all[0] ?? null;
+    const resolvedCycleId = selectedCycle && all.some((entry) => getCycleId(entry.program) === selectedCycle)
+      ? selectedCycle
+      : (fallbackProgram ? getCycleId(fallbackProgram.program) : null);
     setPrograms(all);
-    setActiveProgramId(selected ?? all[0]?.programId ?? null);
+    setActiveProgramId(fallbackProgram?.programId ?? null);
+    setActiveCycleId(resolvedCycleId);
   }, [services]);
 
-  return { services, programs, activeProgramId, error, refresh };
+  const cycles: readonly CycleSummary[] = useMemo(() => groupProgramsByCycle(programs), [programs]);
+
+  const activeCycle = useMemo(
+    () => cycles.find((cycle) => cycle.cycleId === activeCycleId) ?? cycles[0] ?? null,
+    [cycles, activeCycleId],
+  );
+
+  const activeCyclePrograms = useMemo(
+    () => (activeCycle ? activeCycle.programs.map((entry) => entry.program) : []),
+    [activeCycle],
+  );
+
+  const activeProgram = useMemo(() => {
+    if (!activeCycle) return undefined;
+    const strength = activeCycle.programs.find((entry) => getTrainingType(entry.program) === 'strength');
+    return (strength ?? activeCycle.programs[0])?.program;
+  }, [activeCycle]);
+
+  return {
+    services,
+    programs,
+    cycles,
+    activeProgramId,
+    activeCycleId: activeCycle?.cycleId ?? null,
+    activeCycle,
+    activeCyclePrograms,
+    activeProgram,
+    error,
+    refresh,
+  };
 }
