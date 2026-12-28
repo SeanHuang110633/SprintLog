@@ -588,3 +588,212 @@ describe('P2-2: Duplicate plan import honors explicit actual overwrite with snap
     expect((await dev.repository.getProgram(SYNTHETIC_GPP1_STRENGTH.programId))?.sessions).toHaveLength(35);
   });
 });
+
+describe('Round 2 Review P1: Merged running program re-validation blocks out-of-range shortened cycles', () => {
+  it('blocks shortening endDate when retained sessions (2027-01-17) fall outside the new range and leaves existing data untouched', async () => {
+    const dev = await createDevice('r2-p1-shorten-end');
+    const pInit = await dev.programs.previewImportJson(JSON.stringify(SYNTHETIC_GPP1_RUNNING_RAW));
+    if (!pInit.success) throw new Error('expected valid initial');
+    await dev.programs.confirmStructuredImport(pInit.preview, { cycleMode: 'create_new', importSourceActuals: true });
+
+    // Mark program synced to verify failed import does NOT touch sync status or create checkpoints
+    const beforeStored = (await dev.repository.listPrograms())[0];
+    await dev.repository.confirmCloudProgram('owner@example.com', beforeStored.program, 1, 'fp-1');
+    const checkpointsBefore = (await dev.backup.listCheckpoints()).length;
+    const recordsBefore = await dev.repository.listAllDailyRecords();
+
+    // Shorten endDate from 2027-01-17 to 2027-01-10 and omit sessions after 2027-01-10
+    const shortenedRaw = structuredClone(SYNTHETIC_GPP1_RUNNING_RAW) as Record<string, unknown>;
+    shortenedRaw.endDate = '2027-01-10';
+    shortenedRaw.sessions = (shortenedRaw.sessions as { date: string }[]).filter((s) => s.date <= '2027-01-10');
+
+    // Preview rejects with explicit conflict dates (2027-01-14 and 2027-01-17)
+    const preview = await dev.programs.previewImportJson(JSON.stringify(shortenedRaw));
+    expect(preview.success).toBe(false);
+    if (preview.success) throw new Error('expected preview failure');
+    expect(preview.errors.some((e) => e.reason.includes('2027-01-17') && e.reason.includes('2027-01-10'))).toBe(true);
+    expect(preview.errors.some((e) => e.reason.includes('2027-01-14'))).toBe(true);
+
+    // Direct repository applyProgramImport ALSO rejects with zero writes and zero status changes
+    const parsedStandalone = parseProgramJson(JSON.stringify(shortenedRaw));
+    if (!parsedStandalone.success) throw new Error('standalone shortened JSON itself is syntactically valid');
+    await expect(
+      dev.repository.applyProgramImport(parsedStandalone.data, { allowPlanUpdate: true }),
+    ).rejects.toThrow(/2027-01-17/);
+
+    const afterStored = (await dev.repository.listPrograms())[0];
+    expect(afterStored.program.endDate).toBe('2027-01-17');
+    expect(afterStored.program.sessions).toHaveLength(9);
+    expect(afterStored.metadataSyncStatus).toBe('synced');
+    expect((await dev.backup.listCheckpoints()).length).toBe(checkpointsBefore);
+    expect(await dev.repository.listAllDailyRecords()).toEqual(recordsBefore);
+  });
+
+  it('blocks moving startDate forward when retained missingPlanDates, retained sessions, or existing records fall outside range', async () => {
+    const dev = await createDevice('r2-p1-move-start');
+    const pInit = await dev.programs.previewImportJson(JSON.stringify(SYNTHETIC_GPP1_RUNNING_RAW));
+    if (!pInit.success) throw new Error('expected valid initial');
+    await dev.programs.confirmStructuredImport(pInit.preview, { cycleMode: 'create_new', importSourceActuals: true });
+
+    // Also add an unplanned record on 2026-12-03 (an early missingPlanDate)
+    await dev.training.addUnplannedRunningSession('gpp1-running-2026-11-30', '2026-12-03', {
+      title: '早期補登跑課',
+      distanceM: 300,
+      timeSec: 50,
+    });
+
+    // Move startDate forward to 2026-12-22, omit missingPlanDates and 2026-12-20 session
+    const movedStart = structuredClone(SYNTHETIC_GPP1_RUNNING_RAW) as Record<string, unknown>;
+    movedStart.startDate = '2026-12-22';
+    delete movedStart.missingPlanDates;
+    movedStart.sessions = (movedStart.sessions as { date: string }[]).filter((s) => s.date >= '2026-12-22');
+
+    const preview = await dev.programs.previewImportJson(JSON.stringify(movedStart));
+    expect(preview.success).toBe(false);
+    if (preview.success) throw new Error('expected failure');
+    expect(preview.errors.some((e) => e.reason.includes('2026-12-20'))).toBe(true);
+    expect(preview.errors.some((e) => e.reason.includes('2026-12-03'))).toBe(true);
+
+    const afterProg = await dev.repository.getProgram('gpp1-running-2026-11-30');
+    expect(afterProg?.startDate).toBe('2026-11-30');
+  });
+
+  it('allows extending cycle date range while preserving retained sessions and existing records', async () => {
+    const dev = await createDevice('r2-p1-extend');
+    const pInit = await dev.programs.previewImportJson(JSON.stringify(SYNTHETIC_GPP1_RUNNING_RAW));
+    if (!pInit.success) throw new Error('expected valid initial');
+    await dev.programs.confirmStructuredImport(pInit.preview, { cycleMode: 'create_new', importSourceActuals: true });
+
+    // Extend endDate from 2027-01-17 to 2027-01-31 and omit 12/24 -> should succeed and retain 12/24
+    const extendedRaw = structuredClone(SYNTHETIC_GPP1_RUNNING_RAW) as Record<string, unknown>;
+    extendedRaw.endDate = '2027-01-31';
+    extendedRaw.sessions = (extendedRaw.sessions as { date: string }[]).filter((s) => s.date !== '2026-12-24');
+
+    const preview = await dev.programs.previewImportJson(JSON.stringify(extendedRaw));
+    expect(preview.success).toBe(true);
+    if (!preview.success) throw new Error('expected valid extended cycle');
+    const applied = await dev.programs.confirmStructuredImport(preview.preview, {
+      cycleMode: 'create_new',
+      allowPlanUpdate: true,
+    });
+    expect(applied.status).toBe('updated');
+    expect(applied.retainedSessionIds).toEqual(['gpp1-run-2026-12-24']);
+
+    const stored = (await dev.repository.getProgram('gpp1-running-2026-11-30')) as RunningProgram;
+    expect(stored.endDate).toBe('2027-01-31');
+    expect(stored.sessions).toHaveLength(9);
+  });
+});
+
+describe('Round 2 Review P2: Historical Plan Snapshot stays frozen and consistent when Current Plan is revised', () => {
+  it('freezes completed 12/24 snapshot at 900m (2 sets, rev 1) and actual 750m while Current Plan updates to 1,350m (3 sets, rev 2), and applies new plan to unstarted sessions', async () => {
+    const dev = await createDevice('r2-p2-snapshot');
+    const pInit = await dev.programs.previewImportJson(JSON.stringify(SYNTHETIC_GPP1_RUNNING_RAW));
+    if (!pInit.success) throw new Error('expected valid');
+    await dev.programs.confirmStructuredImport(pInit.preview, {
+      cycleMode: 'create_new',
+      importSourceActuals: true,
+    });
+
+    // Open 12/31 daily view WITHOUT editing (unstarted session must NOT lock old plan!)
+    const unstartedBefore = await dev.training.getRunningDailyView('gpp1-running-2026-11-30', '2026-12-31');
+    expect(unstartedBefore.record).toBeNull();
+    expect(unstartedBefore.sessions[0].plannedMainDistanceM).toBe(800);
+
+    // Revise plan:
+    // - 12/24 (already completed with 750m actual): change from 2 sets x 3 x 150m (900m) -> 3 sets x 3 x 150m (1,350m)
+    // - 12/31 (not started): change from 1 x 4 x 200m (800m) -> 1 x 5 x 200m (1,000m)
+    const revisedRaw = structuredClone(SYNTHETIC_GPP1_RUNNING_RAW) as Record<string, unknown>;
+    const dec24Raw = (revisedRaw.sessions as Record<string, unknown>[]).find((s) => s.date === '2026-12-24')!;
+    dec24Raw.mainDistanceM = 1350;
+    const dec24MainRaw = (dec24Raw.exercises as Record<string, unknown>[]).find((e) => e.phase === 'main')!;
+    ((dec24MainRaw.plannedGroups as Record<string, unknown>[])[0]).sets = 3;
+
+    const dec31Raw = (revisedRaw.sessions as Record<string, unknown>[]).find((s) => s.date === '2026-12-31')!;
+    dec31Raw.mainDistanceM = 1000;
+    const dec31MainRaw = (dec31Raw.exercises as Record<string, unknown>[]).find((e) => e.phase === 'main')!;
+    ((dec31MainRaw.plannedGroups as Record<string, unknown>[])[0]).reps = 5;
+
+    const revPreview = await dev.programs.previewImportJson(JSON.stringify(revisedRaw));
+    if (!revPreview.success) throw new Error('expected valid revision');
+    await dev.programs.confirmStructuredImport(revPreview.preview, {
+      cycleMode: 'create_new',
+      importSourceActuals: true,
+      allowPlanUpdate: true,
+      resolveActualConflict: 'keep_existing',
+    });
+
+    // 1. Current Plan updated cleanly to planRevision 2, 12/24 = 1,350m (3 sets), 12/31 = 1,000m (5 reps)
+    const currentPlan = (await dev.repository.getProgram('gpp1-running-2026-11-30')) as RunningProgram;
+    expect(currentPlan.planRevision).toBe(2);
+    const currentDec24 = currentPlan.sessions.find((s) => s.date === '2026-12-24')!;
+    expect(resolveSessionPlannedMainDistance(currentDec24).effectiveMeters).toBe(1350);
+    expect(currentDec24.exercises.find((e) => e.phase === 'main')!.plannedGroups[0].sets).toBe(3);
+
+    // 2. Historical Record for 12/24 stays 100% internally consistent:
+    //    planRevision: 1, plannedGroupsSnapshot: 2 sets, plannedMainDistanceM: 900m, actual: 750m!
+    const dec24Rec = (await dev.repository.getDailyRecord('gpp1-running-2026-11-30', '2026-12-24'))!;
+    const dec24Snap = dec24Rec.runningSessions![0];
+    expect(dec24Snap.planRevision).toBe(1);
+    expect(dec24Snap.plannedMainDistanceM).toBe(900);
+    expect(dec24Snap.plannedMainDistanceSource).toBe('computed');
+    expect(dec24Snap.exercises.find((e) => e.phase === 'main')!.plannedGroupsSnapshot![0].sets).toBe(2);
+    expect(computeRunningSessionActualDistance(dec24Snap)).toBe(750);
+
+    // 3. Historical weekly stats for 12/24 week use 900m snapshot (+ 12/27 190m = 1,090m), NOT distorted to 1,540m!
+    const dec24Week = getWeekRange('2026-12-24');
+    const dec24WeekRecs = await dev.repository.listDailyRecords(currentPlan.programId, dec24Week.startDate, dec24Week.endDate);
+    const dec24WeekStats = getWeeklyRunningStats([currentPlan], dec24WeekRecs, dec24Week);
+    expect(dec24WeekStats.plannedMainDistanceM).toBe(1090);
+    expect(dec24WeekStats.actualMainDistanceM).toBe(750);
+    expect(dec24WeekStats.completedSessions).toBe(1);
+
+    // 4. Unstarted 12/31 session immediately receives updated Current Plan (planRevision 2, 5 reps, 1,000m)
+    const unstartedAfter = await dev.training.getRunningDailyView('gpp1-running-2026-11-30', '2026-12-31');
+    expect(unstartedAfter.sessions[0].planRevision).toBe(2);
+    expect(unstartedAfter.sessions[0].plannedMainDistanceM).toBe(1000);
+    expect(unstartedAfter.sessions[0].exercises.find((e) => e.phase === 'main')!.reps).toHaveLength(5);
+
+    const dec31Week = getWeekRange('2026-12-31');
+    const dec31WeekStats = getWeeklyRunningStats([currentPlan], [], dec31Week);
+    expect(dec31WeekStats.plannedMainDistanceM).toBe(1290); // 1000m + 290m
+
+    // 5. DailyPanel on 12/24 shows historical snapshot 750 / 900 m with traceability to updated Current Plan 1350 m
+    const dailyView = render(
+      <DailyPanel program={currentPlan} cyclePrograms={[currentPlan]} selectedDate="2026-12-24" service={dev.training} onUnsavedChange={() => undefined} />,
+    );
+    await waitFor(() => expect(screen.getByText(/主跑量：750 \/ 900 m/)).toBeInTheDocument());
+    expect(screen.getByText(/目前課表已更新為 1350 m/)).toBeInTheDocument();
+    dailyView.unmount();
+
+    // 6. Backup restore AND Worker Cloud Sync preserve exact historical snapshot + updated current plan!
+    const backupJson = await dev.backup.exportJson();
+    const backupTarget = await createDevice('r2-p2-backup');
+    const bPrev = await backupTarget.backup.previewImport(backupJson);
+    if ('errors' in bPrev) throw new Error(JSON.stringify(bPrev.errors));
+    await backupTarget.backup.applyImport(bPrev, bPrev.items.map((i) => i.key));
+    const backupDec24 = (await backupTarget.repository.getDailyRecord(currentPlan.programId, '2026-12-24'))!.runningSessions![0];
+    expect(backupDec24.planRevision).toBe(1);
+    expect(backupDec24.plannedMainDistanceM).toBe(900);
+    expect(backupDec24.exercises.find((e) => e.phase === 'main')!.plannedGroupsSnapshot![0].sets).toBe(2);
+    expect(computeRunningSessionActualDistance(backupDec24)).toBe(750);
+    const backupPlan = (await backupTarget.repository.getProgram(currentPlan.programId)) as RunningProgram;
+    expect(resolveSessionPlannedMainDistance(backupPlan.sessions.find((s) => s.date === '2026-12-24')!).effectiveMeters).toBe(1350);
+
+    const cloud = createWorkerCloud();
+    const srcCloud = new CloudService(dev.repository, dev.backup, cloud.apiFor('owner@example.com'));
+    await srcCloud.sync();
+    const phone = await createDevice('r2-p2-phone');
+    const phoneCloud = new CloudService(phone.repository, phone.backup, cloud.apiFor('owner@example.com'));
+    const cPrev = await phoneCloud.previewRestore();
+    await phoneCloud.applyRestore(cPrev, new Map(cPrev.backup.items.map((i) => [i.key, 'cloud' as const])));
+    const cloudDec24 = (await phone.repository.getDailyRecord(currentPlan.programId, '2026-12-24'))!.runningSessions![0];
+    expect(cloudDec24.planRevision).toBe(1);
+    expect(cloudDec24.plannedMainDistanceM).toBe(900);
+    expect(cloudDec24.exercises.find((e) => e.phase === 'main')!.plannedGroupsSnapshot![0].sets).toBe(2);
+    expect(computeRunningSessionActualDistance(cloudDec24)).toBe(750);
+    const cloudPlan = (await phone.repository.getProgram(currentPlan.programId)) as RunningProgram;
+    expect(resolveSessionPlannedMainDistance(cloudPlan.sessions.find((s) => s.date === '2026-12-24')!).effectiveMeters).toBe(1350);
+  });
+});
+

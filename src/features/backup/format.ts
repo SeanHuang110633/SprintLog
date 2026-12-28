@@ -91,6 +91,8 @@ const runningSessionRecordSchema = z.looseObject({
   status: z.enum(['in_progress', 'completed']),
   plannedMainDistanceM: finiteNonNeg.nullable().optional(),
   plannedMainDistanceSource: z.enum(['computed', 'declared']).optional(),
+  plannedDeclaredMainDistanceM: finiteNonNeg.optional(),
+  plannedComputedMainDistanceM: finiteNonNeg.nullable().optional(),
   exercises: z.array(runningExerciseRecordSchema),
   rawActual: runningSourceActualSchema.optional(),
   rawActualMatchesPlan: z.boolean().optional(),

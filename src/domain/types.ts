@@ -277,6 +277,8 @@ export type RunningSessionRecord = Readonly<{
   status: 'in_progress' | 'completed';
   plannedMainDistanceM?: number | null;
   plannedMainDistanceSource?: MainDistanceSource;
+  plannedDeclaredMainDistanceM?: number;
+  plannedComputedMainDistanceM?: number | null;
   exercises: readonly RunningExerciseRecord[];
   rawActual?: RunningSourceActual;
   rawActualMatchesPlan?: boolean;

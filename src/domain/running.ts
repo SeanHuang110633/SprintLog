@@ -1,6 +1,9 @@
 import { isDateWithinRange } from './dateOnly';
 import type { DateRange } from './dateOnly';
 import { plannedInstanceId } from './programs';
+import { validateProgram } from './schemas';
+import type { ProgramValidationError } from './schemas';
+import { isRunningProgram } from './types';
 import type {
   DailyRecord,
   DateOnly,
@@ -521,6 +524,8 @@ export function projectRunningSession(
     status,
     plannedMainDistanceM: resolvedDist.effectiveMeters,
     plannedMainDistanceSource: resolvedDist.source,
+    ...(resolvedDist.declaredMeters !== undefined ? { plannedDeclaredMainDistanceM: resolvedDist.declaredMeters } : {}),
+    plannedComputedMainDistanceM: resolvedDist.computed.kind === 'fixed' ? resolvedDist.computed.meters : null,
     exercises,
     ...(hasSourceActual ? {
       rawActual: structuredClone(session.actual),
@@ -529,6 +534,165 @@ export function projectRunningSession(
       ...(session.actual?.notes?.trim() ? { note: session.actual.notes.trim() } : {}),
     } : {}),
     updatedAt: nowIso,
+  };
+}
+
+/**
+ * Determine whether a RunningSessionRecord contains real recorded training data (or is completed).
+ * Used to separate Historical Plan Snapshot (frozen once actual content exists) from empty drafts.
+ */
+export function hasRunningSessionActualContent(session: RunningSessionRecord): boolean {
+  if (session.status === 'completed') return true;
+  if (session.rawActual !== undefined) return true;
+  if (session.note && session.note.trim().length > 0) return true;
+  for (const exercise of session.exercises) {
+    if (exercise.source === 'custom' || exercise.removedFromDay) return true;
+    if (exercise.phase !== 'main' && exercise.completed) return true;
+    if (exercise.phase === 'main') {
+      for (const rep of exercise.reps) {
+        if (rep.skipped || rep.completed || rep.timeSec !== null || (rep.notes && rep.notes.trim().length > 0)) {
+          return true;
+        }
+        if (rep.segments?.some((seg) => seg.completed || seg.timeSec !== null)) {
+          return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * Compare whether a RunningSessionRecord's frozen main prescription matches a current planned session's
+ * main prescription (ignoring declared/computed distance preference changes).
+ */
+export function doesSessionSnapshotMatchCurrentPrescription(
+  recordSession: RunningSessionRecord,
+  plannedSession: RunningPlannedSession,
+): boolean {
+  const plannedMain = plannedSession.exercises.filter((ex) => ex.phase === 'main');
+  const recordMain = recordSession.exercises.filter((ex) => ex.source === 'planned' && ex.phase === 'main');
+  if (plannedMain.length !== recordMain.length) return false;
+  for (let i = 0; i < plannedMain.length; i += 1) {
+    const pEx = plannedMain[i];
+    const rEx = recordMain[i];
+    if (rEx.instanceId !== plannedInstanceId(plannedSession.sessionId, pEx.exerciseId)) return false;
+    if (!rEx.plannedGroupsSnapshot) return false;
+    if (JSON.stringify(rEx.plannedGroupsSnapshot) !== JSON.stringify(pEx.plannedGroups)) return false;
+  }
+  return true;
+}
+
+export type MergedRunningProgramResult =
+  | Readonly<{
+    success: true;
+    merged: RunningProgram;
+    normalizedIncoming: RunningProgram;
+    retainedSessions: readonly RunningPlannedSession[];
+  }>
+  | Readonly<{
+    success: false;
+    errors: readonly ProgramValidationError[];
+  }>;
+
+/**
+ * Shared merge + full validation helper used identically by import preview and import write (P1).
+ * Retains omitted existing sessions & preferences, then re-validates the merged program and
+ * checks all retained sessions, missingPlanDates, and existing daily record dates against the new range.
+ */
+export function mergeAndValidateRunningProgram(
+  existing: RunningProgram,
+  incoming: RunningProgram,
+  existingRecordDates: readonly DateOnly[] = [],
+): MergedRunningProgramResult {
+  const incomingSessionIds = new Set(incoming.sessions.map((s) => s.sessionId));
+  const prevById = new Map(existing.sessions.map((s) => [s.sessionId, s]));
+
+  const normalizedIncomingSessions = incoming.sessions.map((session) => {
+    if (session.mainDistanceSource !== undefined) return session;
+    const prev = prevById.get(session.sessionId);
+    if (prev?.mainDistanceSource !== undefined && prev.mainDistanceM === session.mainDistanceM) {
+      return { ...session, mainDistanceSource: prev.mainDistanceSource };
+    }
+    return session;
+  });
+
+  const retainedSessions = existing.sessions.filter((session) => !incomingSessionIds.has(session.sessionId));
+
+  // Explicit boundary checks before full validateProgram so users get actionable conflict dates
+  const rangeErrors: ProgramValidationError[] = [];
+  for (const retained of retainedSessions) {
+    if (retained.date < incoming.startDate || retained.date > incoming.endDate) {
+      rangeErrors.push({
+        path: `$.sessions[${retained.sessionId}].date`,
+        reason: `保留的既有課次 ${retained.date}（${retained.title}）超出新週期範圍 ${incoming.startDate} ～ ${incoming.endDate}；系統不會自動刪除既有課次或裁切週期，請調整週期起訖日。`,
+      });
+    }
+  }
+
+  const effectiveMissingPlanDates = incoming.missingPlanDates === undefined && existing.missingPlanDates !== undefined
+    ? existing.missingPlanDates
+    : incoming.missingPlanDates;
+
+  if (effectiveMissingPlanDates) {
+    effectiveMissingPlanDates.forEach((missingDate, idx) => {
+      if (missingDate < incoming.startDate || missingDate > incoming.endDate) {
+        rangeErrors.push({
+          path: `$.missingPlanDates[${idx}]`,
+          reason: `保留的未確認日期 ${missingDate} 超出新週期範圍 ${incoming.startDate} ～ ${incoming.endDate}；請調整週期起訖日或明確更新 missingPlanDates。`,
+        });
+      }
+    });
+  }
+
+  const seenOutOfRangeRecordDates = new Set<string>();
+  for (const recDate of existingRecordDates) {
+    if ((recDate < incoming.startDate || recDate > incoming.endDate) && !seenOutOfRangeRecordDates.has(recDate)) {
+      seenOutOfRangeRecordDates.add(recDate);
+      rangeErrors.push({
+        path: '$.endDate',
+        reason: `本機已有 ${recDate} 的訓練紀錄，超出新週期範圍 ${incoming.startDate} ～ ${incoming.endDate}；系統不會自動裁切歷史紀錄，請調整週期起訖日。`,
+      });
+    }
+  }
+
+  if (rangeErrors.length > 0) {
+    return { success: false, errors: rangeErrors };
+  }
+
+  const combinedSessions = [...normalizedIncomingSessions, ...retainedSessions];
+  const finalSessions = retainedSessions.length > 0
+    ? combinedSessions
+      .map((session, idx) => ({ session, idx }))
+      .sort((a, b) => a.session.date.localeCompare(b.session.date) || a.idx - b.idx)
+      .map((item) => item.session)
+    : combinedSessions;
+
+  const mergedCandidate: RunningProgram = {
+    ...incoming,
+    sessions: finalSessions,
+    ...(existing.categoryOverrides ? {
+      categoryOverrides: { ...existing.categoryOverrides, ...incoming.categoryOverrides },
+    } : {}),
+    ...(effectiveMissingPlanDates !== undefined ? { missingPlanDates: effectiveMissingPlanDates } : {}),
+  };
+
+  // Full schema re-validation on the merged result
+  const revalidated = validateProgram(mergedCandidate, { knownTrainingType: 'running' });
+  if (!revalidated.success || !isRunningProgram(revalidated.data)) {
+    return {
+      success: false,
+      errors: revalidated.success
+        ? [{ path: '$', reason: '合併後的跑動課表驗證失敗' }]
+        : revalidated.errors,
+    };
+  }
+
+  return {
+    success: true,
+    merged: revalidated.data,
+    normalizedIncoming: { ...incoming, sessions: normalizedIncomingSessions },
+    retainedSessions,
   };
 }
 
@@ -659,13 +823,28 @@ export function getWeeklyRunningStats(
       plannedSessions += 1;
       bucket.plannedSessions += 1;
 
-      const resolvedDist = resolveSessionPlannedMainDistance(session);
-      if (resolvedDist.effectiveMeters !== null) {
-        plannedMainDistanceM += resolvedDist.effectiveMeters;
-        bucket.plannedMainDistanceM += resolvedDist.effectiveMeters;
+      // P2: Use frozen historical snapshot plannedMainDistanceM for recorded sessions with actual content
+      // so later plan updates do not distort historical completion rates; unstarted sessions use current plan.
+      const useFrozenSnapshot = Boolean(
+        recordSession
+        && hasRunningSessionActualContent(recordSession)
+        && recordSession.plannedMainDistanceM !== null
+        && recordSession.plannedMainDistanceM !== undefined,
+      );
+
+      if (useFrozenSnapshot && recordSession) {
+        const snapshotMeters = recordSession.plannedMainDistanceM!;
+        plannedMainDistanceM += snapshotMeters;
+        bucket.plannedMainDistanceM += snapshotMeters;
       } else {
-        hasIndeterminatePlan = true;
-        bucket.hasIndeterminatePlan = true;
+        const resolvedDist = resolveSessionPlannedMainDistance(session);
+        if (resolvedDist.effectiveMeters !== null) {
+          plannedMainDistanceM += resolvedDist.effectiveMeters;
+          bucket.plannedMainDistanceM += resolvedDist.effectiveMeters;
+        } else {
+          hasIndeterminatePlan = true;
+          bucket.hasIndeterminatePlan = true;
+        }
       }
 
       if (recordSession) {

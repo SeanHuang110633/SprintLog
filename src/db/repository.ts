@@ -3,7 +3,10 @@ import { isDateWithinRange, isValidDateOnly } from '../domain/dateOnly';
 import { projectPlannedExercises } from '../domain/dailyRecords';
 import { compareProgramContent, programContentSignature, withProgramMetadata } from '../domain/programs';
 import {
+  doesSessionSnapshotMatchCurrentPrescription,
+  hasRunningSessionActualContent,
   isSameRunningSessionActual,
+  mergeAndValidateRunningProgram,
   projectRunningSession,
   resolveSessionPlannedMainDistance,
   stableSourceActualId,
@@ -108,9 +111,21 @@ function mergeRunningRecordSessions(
   existing: DailyRecord | null,
 ): RunningSessionRecord[] {
   const planned = program.sessions.filter((session) => session.date === date);
+  const plannedById = new Map(planned.map((session) => [session.sessionId, session]));
   const existingSessions = existing?.runningSessions ? structuredClone([...existing.runningSessions]) : [];
   const existingSessionIds = new Set(existingSessions.map((item) => item.sessionId).filter(Boolean));
-  const merged = [...existingSessions];
+
+  // Refresh empty drafts (no actual content) to latest planRevision; keep historical records with actuals frozen!
+  const merged = existingSessions.map((item) => {
+    if (item.source === 'planned' && item.sessionId && !hasRunningSessionActualContent(item)) {
+      const latestPlanned = plannedById.get(item.sessionId);
+      if (latestPlanned && (item.planRevision ?? 1) !== (program.planRevision ?? 1)) {
+        return projectRunningSession(program, latestPlanned, { applySourceActual: false });
+      }
+    }
+    return item;
+  });
+
   for (const session of planned) {
     if (!existingSessionIds.has(session.sessionId)) {
       merged.push(projectRunningSession(program, session, { applySourceActual: false }));
@@ -175,46 +190,21 @@ export class TrainingRepository {
       ? { ...baseProgram, cycleId: targetCycleId }
       : baseProgram;
 
-    // P1-1: For running program updates, retain any existing sessions omitted from the new file
-    // (missing from file !== user requested deletion) and preserve existing preferences where unspecified.
-    const incomingSessionIds = new Set(incomingProgram.sessions.map((s) => s.sessionId));
+    // P1: Shared merge + full re-validation for running program updates (never mutates/truncates dates or drops sessions)
     const retainedSessionIds: string[] = [];
     let mergedProgram: Program = incomingProgram;
 
     if (isRunningProgram(incomingProgram) && previousEntry && isRunningProgram(previousEntry.program)) {
-      const prevRunning = previousEntry.program;
-      const prevById = new Map(prevRunning.sessions.map((s) => [s.sessionId, s]));
-      const normalizedIncomingSessions = incomingProgram.sessions.map((session) => {
-        if (session.mainDistanceSource !== undefined) return session;
-        const prev = prevById.get(session.sessionId);
-        if (prev?.mainDistanceSource !== undefined && prev.mainDistanceM === session.mainDistanceM) {
-          return { ...session, mainDistanceSource: prev.mainDistanceSource };
-        }
-        return session;
-      });
-      const retainedSessions = prevRunning.sessions.filter((session) => !incomingSessionIds.has(session.sessionId));
-      retainedSessionIds.push(...retainedSessions.map((session) => session.sessionId));
-
-      const combinedSessions = [...normalizedIncomingSessions, ...retainedSessions];
-      // Keep chronological order when retained sessions exist, while preserving relative order for same-date sessions
-      const finalSessions = retainedSessions.length > 0
-        ? combinedSessions
-          .map((session, idx) => ({ session, idx }))
-          .sort((a, b) => a.session.date.localeCompare(b.session.date) || a.idx - b.idx)
-          .map((item) => item.session)
-        : combinedSessions;
-
-      mergedProgram = {
-        ...incomingProgram,
-        sessions: finalSessions,
-        ...(prevRunning.categoryOverrides ? {
-          categoryOverrides: { ...prevRunning.categoryOverrides, ...incomingProgram.categoryOverrides },
-        } : {}),
-        ...(incomingProgram.missingPlanDates === undefined && prevRunning.missingPlanDates !== undefined
-          ? { missingPlanDates: prevRunning.missingPlanDates }
-          : {}),
-      };
-      incomingProgram = { ...incomingProgram, sessions: normalizedIncomingSessions };
+      const existingProgramRecords = await this.db.getAllFromIndex('dailyRecords', 'by-program', incomingProgram.programId);
+      const existingRecordDates = existingProgramRecords.map((rec) => rec.date);
+      const mergeResult = mergeAndValidateRunningProgram(previousEntry.program, incomingProgram, existingRecordDates);
+      if (!mergeResult.success) {
+        const detail = mergeResult.errors.map((e) => `${e.path}：${e.reason}`).join('；');
+        throw new Error(`合併課表驗證失敗：${detail || '週期日期與既有課次或紀錄不相容'}`);
+      }
+      mergedProgram = mergeResult.merged;
+      incomingProgram = mergeResult.normalizedIncoming;
+      retainedSessionIds.push(...mergeResult.retainedSessions.map((session) => session.sessionId));
     }
 
     const comparison = compareProgramContent(previousEntry?.program, mergedProgram);
@@ -354,7 +344,11 @@ export class TrainingRepository {
         };
         await programStore.put(stored);
 
-        // P2-1: Refresh plannedMainDistanceM snapshot on existing running records if mainDistanceSource changed
+        // P2: Historical Plan Snapshot freeze & lifecycle update rules:
+        // - Empty draft (no actual content): safely refresh full snapshot atomically to latest Current Plan.
+        // - Record with actual content (in-progress with logs OR completed):
+        //   * If prescription changed -> FREEZE historical snapshot untouched (planRevision, plannedGroupsSnapshot, plannedMainDistanceM, plannedMainDistanceSource stay consistent).
+        //   * If prescription is identical and ONLY declared/computed preference changed (P2-1) -> update plannedMainDistanceM/Source consistently.
         if (isRunningProgram(finalProgram)) {
           for (const session of finalProgram.sessions) {
             const existingRec = await recordStore.get([finalProgram.programId, session.date]);
@@ -363,15 +357,36 @@ export class TrainingRepository {
             let changed = false;
             const nextSessions = existingRec.runningSessions.map((item) => {
               if (item.source !== 'planned' || item.sessionId !== session.sessionId) return item;
-              if (item.plannedMainDistanceM === resolved.effectiveMeters && item.plannedMainDistanceSource === resolved.source) {
+              if (!hasRunningSessionActualContent(item)) {
+                const refreshed = projectRunningSession(finalProgram, session, { applySourceActual: false, now });
+                if (
+                  item.planRevision !== refreshed.planRevision
+                  || item.plannedMainDistanceM !== refreshed.plannedMainDistanceM
+                  || item.plannedMainDistanceSource !== refreshed.plannedMainDistanceSource
+                  || JSON.stringify(item.exercises) !== JSON.stringify(refreshed.exercises)
+                ) {
+                  changed = true;
+                  return { ...refreshed, recordId: item.recordId };
+                }
                 return item;
               }
-              changed = true;
-              return {
-                ...item,
-                plannedMainDistanceM: resolved.effectiveMeters,
-                plannedMainDistanceSource: resolved.source,
-              };
+              // Has actual content: only update distance choice if underlying prescription is IDENTICAL (P2-1)
+              const samePrescription = doesSessionSnapshotMatchCurrentPrescription(item, session);
+              const sameDeclared = item.plannedDeclaredMainDistanceM === undefined
+                || item.plannedDeclaredMainDistanceM === session.mainDistanceM;
+              if (
+                samePrescription
+                && sameDeclared
+                && (item.plannedMainDistanceM !== resolved.effectiveMeters || item.plannedMainDistanceSource !== resolved.source)
+              ) {
+                changed = true;
+                return {
+                  ...item,
+                  plannedMainDistanceM: resolved.effectiveMeters,
+                  plannedMainDistanceSource: resolved.source,
+                };
+              }
+              return item;
             });
             if (changed) {
               await recordStore.put({

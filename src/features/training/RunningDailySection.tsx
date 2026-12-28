@@ -4,6 +4,7 @@ import {
   computeRunningSessionActualDistance,
   formatNumberOrRange,
   formatRestValue,
+  hasRunningSessionActualContent,
   resolveSessionPlannedMainDistance,
 } from '../../domain/running';
 import { RUNNING_PHASE_LABELS } from '../../domain/types';
@@ -193,13 +194,28 @@ export function RunningDailySection({ program, date, service, onUnsavedChange, o
         const planned = view.plannedSessions.find((item) => item.sessionId === session.sessionId);
         const actualDist = computeRunningSessionActualDistance(session);
         const resolvedPlanned = planned ? resolveSessionPlannedMainDistance(planned) : null;
-        const plannedDist = resolvedPlanned ? resolvedPlanned.effectiveMeters : (session.plannedMainDistanceM ?? null);
-        const distanceTraceHint = resolvedPlanned
+        const hasFrozenSnapshot = hasRunningSessionActualContent(session)
+          && session.plannedMainDistanceM !== null
+          && session.plannedMainDistanceM !== undefined;
+        const plannedDist = hasFrozenSnapshot
+          ? session.plannedMainDistanceM!
+          : (resolvedPlanned ? resolvedPlanned.effectiveMeters : (session.plannedMainDistanceM ?? null));
+
+        let distanceTraceHint = '';
+        if (hasFrozenSnapshot && resolvedPlanned?.effectiveMeters !== null && resolvedPlanned?.effectiveMeters !== undefined
+          && Math.abs(resolvedPlanned.effectiveMeters - session.plannedMainDistanceM!) > 1e-6) {
+          distanceTraceHint = `（當時計畫快照 ${session.plannedMainDistanceM} m；目前課表已更新為 ${resolvedPlanned.effectiveMeters} m）`;
+        } else if (
+          resolvedPlanned
           && resolvedPlanned.declaredMeters !== undefined
           && resolvedPlanned.computed.kind === 'fixed'
           && Math.abs(resolvedPlanned.declaredMeters - resolvedPlanned.computed.meters) > 1e-6
-          ? `（採用${resolvedPlanned.source === 'declared' ? '宣告值' : '重算值'}；原宣告 ${resolvedPlanned.declaredMeters} m／重算 ${resolvedPlanned.computed.meters} m）`
-          : '';
+        ) {
+          const activeSource = hasFrozenSnapshot
+            ? (session.plannedMainDistanceSource ?? resolvedPlanned.source)
+            : resolvedPlanned.source;
+          distanceTraceHint = `（採用${activeSource === 'declared' ? '宣告值' : '重算值'}；原宣告 ${resolvedPlanned.declaredMeters} m／重算 ${resolvedPlanned.computed.meters} m）`;
+        }
         const isDirty = Boolean(dirtyMap[session.recordId]);
 
         // Preserve source phase order

@@ -5,6 +5,7 @@ import {
   checkSessionMainDistance,
   computeProgramPlannedMainDistance,
   isSameRunningSessionActual,
+  mergeAndValidateRunningProgram,
   projectRunningSession,
   resolveSourceActualMapping,
   stableSourceActualId,
@@ -254,6 +255,28 @@ export class ProgramService {
     if (!parsed.success) return parsed;
 
     const program = parsed.data;
+
+    // P1: Preview shares the EXACT same merge + full validation logic as write!
+    let mergedForPreview: Program = program;
+    let retainedSessionLabels: string[] = [];
+    if (existingEntry && isRunningProgram(existingEntry.program) && isRunningProgram(program)) {
+      const existingRecords = await this.repository.listDailyRecords(
+        existingEntry.program.programId,
+        existingEntry.program.startDate,
+        existingEntry.program.endDate,
+      );
+      const mergeResult = mergeAndValidateRunningProgram(
+        existingEntry.program,
+        program,
+        existingRecords.map((rec) => rec.date),
+      );
+      if (!mergeResult.success) {
+        return { success: false, errors: mergeResult.errors };
+      }
+      mergedForPreview = mergeResult.merged;
+      retainedSessionLabels = mergeResult.retainedSessions.map((s) => `${s.date} ${s.title}`);
+    }
+
     const base = previewProgram(program);
     const cycles = await this.repository.listCycles();
 
@@ -277,7 +300,7 @@ export class ProgramService {
     let status: ProgramPreviewDiff['status'] = 'new';
 
     if (existingEntry) {
-      const cmp = compareProgramContent(existingEntry.program, program);
+      const cmp = compareProgramContent(existingEntry.program, mergedForPreview);
       const prevMap = new Map(existingEntry.program.sessions.map((s) => [s.sessionId, s]));
       const nextMap = new Map(program.sessions.map((s) => [s.sessionId, s]));
 
@@ -292,9 +315,13 @@ export class ProgramService {
           updatedSessions.push(label);
         }
       }
-      for (const prev of existingEntry.program.sessions) {
-        if (!nextMap.has(prev.sessionId)) {
-          omittedExistingSessions.push(`${prev.date} ${prev.title}`);
+      if (retainedSessionLabels.length > 0) {
+        omittedExistingSessions.push(...retainedSessionLabels);
+      } else {
+        for (const prev of existingEntry.program.sessions) {
+          if (!nextMap.has(prev.sessionId)) {
+            omittedExistingSessions.push(`${prev.date} ${prev.title}`);
+          }
         }
       }
       if (omittedExistingSessions.length > 0) {
