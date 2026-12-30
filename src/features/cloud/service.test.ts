@@ -54,6 +54,7 @@ async function setup() {
   await repository.importProgram(program);
   const api = new FakeApi();
   const service = new CloudService(repository, new BackupService(db), api);
+  await service.confirmBindLocalWorkspace('owner@example.com');
   return { repository, api, service };
 }
 

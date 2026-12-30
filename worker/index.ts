@@ -113,7 +113,7 @@ async function putProgram(request: Request, db: Database, userId: string, progra
   const serialized = JSON.stringify(program);
   const signature = programContentSignature(program);
 
-  if (existing?.program_json === serialized) return json({ data: program, revision: existing.revision });
+  if (existing?.program_json === serialized) return json({ data: program, revision: existing.revision, userId });
 
   if (existing && existingProgram) {
     const existingType = getTrainingType(existingProgram);
@@ -135,7 +135,7 @@ async function putProgram(request: Request, db: Database, userId: string, progra
       'INSERT OR IGNORE INTO programs (user_id, program_id, program_json, content_signature, revision, updated_at, cycle_id, training_type, format_version) VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?)',
     ).bind(userId, programId, serialized, signature, now, cycleId, trainingType, formatVer).run();
     if (write.meta.changes !== 1) return json({ error: '雲端已有不同版本' }, 409);
-    return json({ data: program, revision: 1 });
+    return json({ data: program, revision: 1, userId });
   }
 
   const write = isRunningProgram(program)
@@ -147,7 +147,7 @@ async function putProgram(request: Request, db: Database, userId: string, progra
     ).bind(serialized, now, cycleId, trainingType, formatVer, userId, programId, input.expectedRevision, signature).run();
 
   if (write.meta.changes !== 1) return json({ error: '雲端版本已變更' }, 409);
-  return json({ data: program, revision: input.expectedRevision + 1 });
+  return json({ data: program, revision: input.expectedRevision + 1, userId });
 }
 
 async function putRecord(request: Request, db: Database, userId: string, programId: string, date: string): Promise<Response> {
@@ -171,7 +171,7 @@ async function putRecord(request: Request, db: Database, userId: string, program
     'SELECT record_json, fingerprint, revision, record_type, format_version FROM daily_records WHERE user_id = ? AND program_id = ? AND date = ?',
   ).bind(userId, programId, date).first<RecordRow>();
 
-  if (existing?.fingerprint === fingerprint) return json({ data: JSON.parse(existing.record_json), revision: existing.revision });
+  if (existing?.fingerprint === fingerprint) return json({ data: JSON.parse(existing.record_json), revision: existing.revision, userId });
 
   if (existing) {
     const existingRecord = JSON.parse(existing.record_json) as DailyRecord;
@@ -188,13 +188,13 @@ async function putRecord(request: Request, db: Database, userId: string, program
       'INSERT OR IGNORE INTO daily_records (user_id, program_id, date, record_json, fingerprint, revision, updated_at, record_type, format_version) VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?)',
     ).bind(userId, programId, date, serialized, fingerprint, now, recordType, formatVer).run();
     if (write.meta.changes !== 1) return json({ error: '雲端已有不同版本' }, 409);
-    return json({ data: record, revision: 1 });
+    return json({ data: record, revision: 1, userId });
   }
   const write = await db.prepare(
     'UPDATE daily_records SET record_json = ?, fingerprint = ?, revision = revision + 1, updated_at = ?, record_type = ?, format_version = ? WHERE user_id = ? AND program_id = ? AND date = ? AND revision = ?',
   ).bind(serialized, fingerprint, now, recordType, formatVer, userId, programId, date, input.expectedRevision).run();
   if (write.meta.changes !== 1) return json({ error: '雲端版本已變更' }, 409);
-  return json({ data: record, revision: input.expectedRevision + 1 });
+  return json({ data: record, revision: input.expectedRevision + 1, userId });
 }
 
 async function putExercise(request: Request, db: Database, userId: string, exerciseKey: string): Promise<Response> {
@@ -210,7 +210,7 @@ async function putExercise(request: Request, db: Database, userId: string, exerc
   ).bind(userId, exerciseKey).first<ExerciseRow>();
 
   if (existing?.fingerprint === fingerprint) {
-    return json({ data: JSON.parse(existing.exercise_json), revision: existing.revision });
+    return json({ data: JSON.parse(existing.exercise_json), revision: existing.revision, userId });
   }
 
   const serialized = JSON.stringify(def);
@@ -220,13 +220,13 @@ async function putExercise(request: Request, db: Database, userId: string, exerc
       'INSERT OR IGNORE INTO user_exercises (user_id, exercise_key, exercise_json, fingerprint, revision, updated_at) VALUES (?, ?, ?, ?, 1, ?)',
     ).bind(userId, exerciseKey, serialized, fingerprint, now).run();
     if (write.meta.changes !== 1) return json({ error: '雲端已有不同版本' }, 409);
-    return json({ data: def, revision: 1 });
+    return json({ data: def, revision: 1, userId });
   }
   const write = await db.prepare(
     'UPDATE user_exercises SET exercise_json = ?, fingerprint = ?, revision = revision + 1, updated_at = ? WHERE user_id = ? AND exercise_key = ? AND revision = ?',
   ).bind(serialized, fingerprint, now, userId, exerciseKey, input.expectedRevision).run();
   if (write.meta.changes !== 1) return json({ error: '雲端版本已變更' }, 409);
-  return json({ data: def, revision: input.expectedRevision + 1 });
+  return json({ data: def, revision: input.expectedRevision + 1, userId });
 }
 
 async function putMapping(request: Request, db: Database, userId: string, sourceKey: string): Promise<Response> {
@@ -252,7 +252,7 @@ async function putMapping(request: Request, db: Database, userId: string, source
   ).bind(userId, sourceKey).first<MappingRow>();
 
   if (existing?.fingerprint === fingerprint) {
-    return json({ data: JSON.parse(existing.mapping_json), revision: existing.revision });
+    return json({ data: JSON.parse(existing.mapping_json), revision: existing.revision, userId });
   }
 
   const serialized = JSON.stringify(mapping);
@@ -262,13 +262,13 @@ async function putMapping(request: Request, db: Database, userId: string, source
       'INSERT OR IGNORE INTO exercise_mappings (user_id, source_key, target_exercise_key, mapping_json, fingerprint, revision, updated_at) VALUES (?, ?, ?, ?, ?, 1, ?)',
     ).bind(userId, sourceKey, mapping.targetExerciseKey, serialized, fingerprint, now).run();
     if (write.meta.changes !== 1) return json({ error: '雲端已有不同版本' }, 409);
-    return json({ data: mapping, revision: 1 });
+    return json({ data: mapping, revision: 1, userId });
   }
   const write = await db.prepare(
     'UPDATE exercise_mappings SET target_exercise_key = ?, mapping_json = ?, fingerprint = ?, revision = revision + 1, updated_at = ? WHERE user_id = ? AND source_key = ? AND revision = ?',
   ).bind(mapping.targetExerciseKey, serialized, fingerprint, now, userId, sourceKey, input.expectedRevision).run();
   if (write.meta.changes !== 1) return json({ error: '雲端版本已變更' }, 409);
-  return json({ data: mapping, revision: input.expectedRevision + 1 });
+  return json({ data: mapping, revision: input.expectedRevision + 1, userId });
 }
 
 async function queryOptionalTable<T>(fn: () => Promise<{ results: T[] }>): Promise<T[]> {
@@ -311,6 +311,12 @@ export function createWorker(authOptions?: AccessVerifierOptions) {
       if (!auth.ok) return json({ error: auth.error }, auth.status);
       const userId = auth.email;
       if (request.method !== 'GET' && request.headers.get('Origin') !== url.origin) return json({ error: '請求來源不允許' }, 403);
+      if (request.method !== 'GET') {
+        const expectedUser = request.headers.get('X-Expected-User')?.trim().toLowerCase();
+        if (expectedUser && expectedUser !== userId) {
+          return json({ error: '登入帳戶已切換，已中止寫入以保護資料隔離' }, 409);
+        }
+      }
       try {
         if (url.pathname === '/api/snapshot' && request.method === 'GET') {
           return await snapshot(env.DB, userId);

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { DailyRecord, DateOnly, ExerciseDefinition } from '../../domain/types';
 import type { DailyView } from '../../db/repository';
-import type { ActualSetInput, ExerciseEdit } from './service';
+import type { ActualSetInput, CustomExerciseInput, ExerciseEdit } from './service';
 import { TrainingService } from './service';
 
 export type PendingEdit = Readonly<{ instanceId: string; input: ExerciseEdit }>;
@@ -84,7 +84,7 @@ export function useDailyTraining(
   const setRemoved = useCallback((instanceId: string, removed: boolean) => commit(
     () => service.setRemovedFromDay(programId, date, instanceId, removed),
   ), [commit, service, programId, date]);
-  const addCustom = useCallback((exerciseKey: string, input: ExerciseEdit) => commit(
+  const addCustom = useCallback((exerciseKey: string, input: CustomExerciseInput) => commit(
     () => service.addCustomExercise(programId, date, exerciseKey, input),
   ), [commit, service, programId, date]);
   const removeCustom = useCallback((instanceId: string) => commit(
@@ -108,6 +108,12 @@ export function useDailyTraining(
   const deleteSet = useCallback((instanceId: string, setId: string) => commit(
     () => service.deleteSingleSet(programId, date, instanceId, setId),
   ), [commit, service, programId, date]);
+  const moveSet = useCallback((instanceId: string, setId: string, direction: 'up' | 'down') => commit(
+    async () => (await service.moveSingleSet(programId, date, instanceId, setId, direction)).record,
+  ), [commit, service, programId, date]);
+  const confirmLegacyOrder = useCallback((instanceId: string) => commit(
+    async () => (await service.confirmLegacySetOrder(programId, date, instanceId)).record,
+  ), [commit, service, programId, date]);
   const completeAllSets = useCallback((instanceId: string) => commit(
     () => service.completeAllSets(programId, date, instanceId),
   ), [commit, service, programId, date]);
@@ -127,7 +133,7 @@ export function useDailyTraining(
   return {
     view, error, saving, pendingEdit, saveEdit, retryEdit,
     setCompletion, setRemoved, addCustom, removeCustom,
-    updateSets, toggleSet, addSet, duplicateLastSet, quickAddSets, deleteSet, completeAllSets,
+    updateSets, toggleSet, addSet, duplicateLastSet, quickAddSets, deleteSet, moveSet, confirmLegacyOrder, completeAllSets,
     replaceExercise, restoreOriginal, reassignHistorical, convertLegacyGroups,
   };
 }

@@ -429,6 +429,7 @@ describe('P2-1: Declared vs computed main distance preference persists across UI
 
     const cloud = createWorkerCloud();
     const syncSource = new CloudService(devDeclared.repository, devDeclared.backup, cloud.apiFor('owner@example.com'));
+    await syncSource.confirmBindLocalWorkspace('owner@example.com');
     await syncSource.sync();
     const phoneDev = await createDevice('p2-1-phone');
     const phoneCloud = new CloudService(phoneDev.repository, phoneDev.backup, cloud.apiFor('owner@example.com'));
@@ -782,6 +783,7 @@ describe('Round 2 Review P2: Historical Plan Snapshot stays frozen and consisten
 
     const cloud = createWorkerCloud();
     const srcCloud = new CloudService(dev.repository, dev.backup, cloud.apiFor('owner@example.com'));
+    await srcCloud.confirmBindLocalWorkspace('owner@example.com');
     await srcCloud.sync();
     const phone = await createDevice('r2-p2-phone');
     const phoneCloud = new CloudService(phone.repository, phone.backup, cloud.apiFor('owner@example.com'));

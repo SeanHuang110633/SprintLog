@@ -4,30 +4,49 @@ import type { CreateExerciseInput } from '../../db/repository';
 import { MUSCLE_GROUPS, MUSCLE_LABELS } from '../../domain/types';
 import type { DailyExerciseRecord, ExerciseDefinition, MuscleGroup } from '../../domain/types';
 import { ExercisePicker } from '../exercises/ExercisePicker';
-import type { ExerciseEdit } from './service';
+import type { CustomExerciseInput, ExerciseEdit } from './service';
 
 type GroupInput = { sets: string; reps: string; weightKg: string };
-type Props = Readonly<{
-  exercise?: DailyExerciseRecord;
+
+type EditProps = Readonly<{
+  exercise: DailyExerciseRecord;
   exerciseLibrary?: readonly ExerciseDefinition[];
   recentExerciseKeys?: readonly string[];
   onCreateCustomExercise?: (input: CreateExerciseInput) => Promise<ExerciseDefinition>;
+  onOpenReplace?: () => void;
+  onOpenReassign?: () => void;
   saving: boolean;
-  onSave: (input: ExerciseEdit, exerciseKey: string) => Promise<unknown>;
+  onSave: (input: ExerciseEdit) => Promise<unknown>;
   onCancel: () => void;
   onDirty: () => void;
 }>;
 
-export function ExerciseForm({
-  exercise,
-  exerciseLibrary,
-  recentExerciseKeys,
-  onCreateCustomExercise,
-  saving,
-  onSave,
-  onCancel,
-  onDirty,
-}: Props) {
+type AddProps = Readonly<{
+  exercise?: undefined;
+  exerciseLibrary?: readonly ExerciseDefinition[];
+  recentExerciseKeys?: readonly string[];
+  onCreateCustomExercise?: (input: CreateExerciseInput) => Promise<ExerciseDefinition>;
+  onOpenReplace?: undefined;
+  onOpenReassign?: undefined;
+  saving: boolean;
+  onSave: (input: CustomExerciseInput, exerciseKey: string) => Promise<unknown>;
+  onCancel: () => void;
+  onDirty: () => void;
+}>;
+
+type Props = EditProps | AddProps;
+
+export function ExerciseForm(props: Props) {
+  const {
+    exercise,
+    exerciseLibrary,
+    recentExerciseKeys,
+    onCreateCustomExercise,
+    saving,
+    onCancel,
+    onDirty,
+  } = props;
+  const isEditingExisting = Boolean(exercise);
   const [name, setName] = useState(exercise?.name ?? '');
   const [exerciseKey, setExerciseKey] = useState(exercise?.exerciseKey ?? '');
   const [muscle, setMuscle] = useState<MuscleGroup>(exercise?.primaryMuscle ?? 'quads');
@@ -38,7 +57,15 @@ export function ExerciseForm({
   const [pickerOpen, setPickerOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const firstInput = useRef<HTMLInputElement>(null);
-  useEffect(() => { firstInput.current?.focus(); }, []);
+  const firstGroupInput = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (isEditingExisting) {
+      firstGroupInput.current?.focus();
+    } else {
+      firstInput.current?.focus();
+    }
+  }, [isEditingExisting]);
 
   function updateGroup(index: number, field: keyof GroupInput, value: string) {
     setGroups((current) => current.map((group, position) => position === index ? { ...group, [field]: value } : group));
@@ -48,21 +75,27 @@ export function ExerciseForm({
   async function submit(event: FormEvent) {
     event.preventDefault();
     try {
-      if (!name.trim() || !exerciseKey.trim()) throw new Error('名稱與動作種類 ID 不可空白');
       if (groups.some((group) => Object.values(group).some((value) => value.trim() === ''))) {
         throw new Error('組數、次數與重量都必須填寫');
       }
       if (note.trim().length > 500) {
         throw new Error('備註不可超過 500 字');
       }
-      await onSave({
-        name,
-        primaryMuscle: muscle,
-        actualGroups: groups.map((group) => ({
-          sets: Number(group.sets), reps: Number(group.reps), weightKg: Number(group.weightKg),
-        })),
-        note,
-      }, exerciseKey);
+      const parsedGroups = groups.map((group) => ({
+        sets: Number(group.sets), reps: Number(group.reps), weightKg: Number(group.weightKg),
+      }));
+
+      if (props.exercise) {
+        await props.onSave({ actualGroups: parsedGroups, note });
+      } else {
+        if (!name.trim() || !exerciseKey.trim()) throw new Error('名稱與動作種類 ID 不可空白');
+        await props.onSave({
+          name,
+          primaryMuscle: muscle,
+          actualGroups: parsedGroups,
+          note,
+        }, exerciseKey);
+      }
       setError(null);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : '保存失敗，請重試');
@@ -70,23 +103,50 @@ export function ExerciseForm({
   }
 
   return <form className="exercise-form" onSubmit={submit} aria-label={exercise ? `編輯 ${exercise.name}` : '新增自訂動作'}>
-    {!exercise && exerciseLibrary && exerciseLibrary.length > 0 && (
-      <div className="button-row" style={{ marginTop: 0, marginBottom: 12 }}>
-        <button type="button" className="subtle-button" onClick={() => setPickerOpen(true)}>
-          從動作資料庫搜尋選取
-        </button>
+    {exercise ? (
+      <div className="edit-identity-summary">
+        <p className="muted" style={{ margin: 0 }}>
+          <strong>{exercise.name}</strong>（{MUSCLE_LABELS[exercise.primaryMuscle]} · <code>{exercise.exerciseKey}</code>）
+        </p>
+        <p className="muted" style={{ margin: '4px 0 10px' }}>
+          一般編輯僅調整重量、次數、組次與備註。更換動作請使用「替換動作」，修正歷史錯誤紀錄請使用「重新指定動作」，修改動作定義請前往「動作資料庫」。
+        </p>
+        {(props.onOpenReplace || props.onOpenReassign) && !exercise.removedFromDay && (
+          <div className="button-row" style={{ marginTop: 0, marginBottom: 12 }}>
+            {props.onOpenReplace && (
+              <button type="button" className="subtle-button compact-btn" onClick={() => { onCancel(); props.onOpenReplace?.(); }}>
+                替換動作
+              </button>
+            )}
+            {props.onOpenReassign && (
+              <button type="button" className="subtle-button compact-btn" onClick={() => { onCancel(); props.onOpenReassign?.(); }}>
+                重新指定動作
+              </button>
+            )}
+          </div>
+        )}
       </div>
+    ) : (
+      <>
+        {exerciseLibrary && exerciseLibrary.length > 0 && (
+          <div className="button-row" style={{ marginTop: 0, marginBottom: 12 }}>
+            <button type="button" className="subtle-button" onClick={() => setPickerOpen(true)}>
+              從動作資料庫搜尋選取
+            </button>
+          </div>
+        )}
+        <div className="form-grid two-column">
+          <label>動作名稱<input ref={firstInput} value={name} onChange={(event) => { setName(event.target.value); onDirty(); }} required /></label>
+          <label>動作種類 ID<input value={exerciseKey} onChange={(event) => { setExerciseKey(event.target.value); onDirty(); }} required /></label>
+          <label>主要肌群<select value={muscle} onChange={(event) => { setMuscle(event.target.value as MuscleGroup); onDirty(); }}>
+            {MUSCLE_GROUPS.map((item) => <option key={item} value={item}>{MUSCLE_LABELS[item]}</option>)}
+          </select></label>
+        </div>
+      </>
     )}
-    <div className="form-grid two-column">
-      <label>動作名稱<input ref={firstInput} value={name} onChange={(event) => { setName(event.target.value); onDirty(); }} required /></label>
-      <label>動作種類 ID<input value={exerciseKey} onChange={(event) => { setExerciseKey(event.target.value); onDirty(); }} required disabled={Boolean(exercise)} /></label>
-      <label>主要肌群<select value={muscle} onChange={(event) => { setMuscle(event.target.value as MuscleGroup); onDirty(); }}>
-        {MUSCLE_GROUPS.map((item) => <option key={item} value={item}>{MUSCLE_LABELS[item]}</option>)}
-      </select></label>
-    </div>
     <div className="groups-editor">
       {groups.map((group, index) => <div className="group-row" key={index}>
-        <label>組數<input type="number" min="1" step="1" value={group.sets} onChange={(event) => updateGroup(index, 'sets', event.target.value)} required /></label>
+        <label>組數<input ref={index === 0 ? firstGroupInput : undefined} type="number" min="1" step="1" value={group.sets} onChange={(event) => updateGroup(index, 'sets', event.target.value)} required /></label>
         <label>次數<input type="number" min="1" step="1" value={group.reps} onChange={(event) => updateGroup(index, 'reps', event.target.value)} required /></label>
         <label>重量 kg<input type="number" min="0" step="any" value={group.weightKg} onChange={(event) => updateGroup(index, 'weightKg', event.target.value)} required /></label>
         <button type="button" className="subtle-button" onClick={() => { setGroups((current) => current.filter((_, position) => position !== index)); onDirty(); }}>移除這組</button>

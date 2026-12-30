@@ -761,9 +761,16 @@ a:focus-visible {
 .set-table-head,
 .set-row {
   display: grid;
-  grid-template-columns: 38px minmax(0, 1fr) minmax(0, 1fr) 44px 36px;
+  grid-template-columns: 38px minmax(0, 1fr) minmax(0, 1fr) 44px auto;
   align-items: center;
   gap: 8px;
+}
+
+.set-row-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  justify-content: flex-end;
 }
 
 .set-table-head {
@@ -1012,8 +1019,8 @@ a:focus-visible {
   }
   .set-table-head,
   .set-row {
-    grid-template-columns: 28px minmax(0, 1fr) minmax(0, 1fr) 40px 32px;
-    gap: 6px;
+    grid-template-columns: 28px minmax(0, 1fr) minmax(0, 1fr) 36px auto;
+    gap: 5px;
   }
   .week-calendar { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .running-stat-cards { grid-template-columns: 1fr; }

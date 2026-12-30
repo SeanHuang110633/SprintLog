@@ -24,6 +24,8 @@ export function useWorkspace() {
   const [activeCycleId, setActiveCycleId] = useState<string | null>(null);
   const [exerciseLibrary, setExerciseLibrary] = useState<readonly ExerciseDefinition[]>(BUILTIN_STRENGTH_EXERCISES);
   const [recentExerciseKeys, setRecentExerciseKeys] = useState<readonly string[]>([]);
+  const [activeUserId, setActiveUserId] = useState<string>('local');
+  const [localOwnerUserId, setLocalOwnerUserId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -34,13 +36,20 @@ export function useWorkspace() {
       close = () => db.close();
       const repository = new TrainingRepository(db);
       const programService = new ProgramService(repository);
-      const [all, selectedProgram, selectedCycle, library, recentKeys] = await Promise.all([
-        programService.listPrograms(),
-        programService.getActiveProgramId(),
-        programService.getActiveCycleId(),
-        repository.listEffectiveExerciseLibrary(),
-        repository.getRecentExerciseKeys(),
+      const [currentUserId, ownerUserId] = await Promise.all([
+        repository.getActiveUserId(),
+        repository.getLocalOwnerUserId(),
       ]);
+      const locked = ownerUserId !== null && currentUserId !== ownerUserId;
+      const library = await repository.listEffectiveExerciseLibrary();
+      const [all, selectedProgram, selectedCycle, recentKeys] = locked
+        ? [[], null, null, []] as const
+        : await Promise.all([
+          programService.listPrograms(),
+          programService.getActiveProgramId(),
+          programService.getActiveCycleId(),
+          repository.getRecentExerciseKeys(),
+        ]);
       if (!active) return;
       const fallbackProgram = all.find((entry) => entry.programId === selectedProgram) ?? all[0] ?? null;
       const resolvedCycleId = selectedCycle && all.some((entry) => getCycleId(entry.program) === selectedCycle)
@@ -57,6 +66,8 @@ export function useWorkspace() {
       setActiveCycleId(resolvedCycleId);
       setExerciseLibrary(library);
       setRecentExerciseKeys(recentKeys);
+      setActiveUserId(currentUserId);
+      setLocalOwnerUserId(ownerUserId);
     }).catch((reason: unknown) => {
       if (active) setError(reason instanceof Error ? reason.message : '無法開啟本機資料庫');
     });
@@ -65,13 +76,20 @@ export function useWorkspace() {
 
   const refresh = useCallback(async () => {
     if (!services) return;
-    const [all, selectedProgram, selectedCycle, library, recentKeys] = await Promise.all([
-      services.programs.listPrograms(),
-      services.programs.getActiveProgramId(),
-      services.programs.getActiveCycleId(),
-      services.repository.listEffectiveExerciseLibrary(),
-      services.repository.getRecentExerciseKeys(),
+    const [currentUserId, ownerUserId] = await Promise.all([
+      services.repository.getActiveUserId(),
+      services.repository.getLocalOwnerUserId(),
     ]);
+    const locked = ownerUserId !== null && currentUserId !== ownerUserId;
+    const library = await services.repository.listEffectiveExerciseLibrary();
+    const [all, selectedProgram, selectedCycle, recentKeys] = locked
+      ? [[], null, null, []] as const
+      : await Promise.all([
+        services.programs.listPrograms(),
+        services.programs.getActiveProgramId(),
+        services.programs.getActiveCycleId(),
+        services.repository.getRecentExerciseKeys(),
+      ]);
     const fallbackProgram = all.find((entry) => entry.programId === selectedProgram) ?? all[0] ?? null;
     const resolvedCycleId = selectedCycle && all.some((entry) => getCycleId(entry.program) === selectedCycle)
       ? selectedCycle
@@ -81,6 +99,8 @@ export function useWorkspace() {
     setActiveCycleId(resolvedCycleId);
     setExerciseLibrary(library);
     setRecentExerciseKeys(recentKeys);
+    setActiveUserId(currentUserId);
+    setLocalOwnerUserId(ownerUserId);
   }, [services]);
 
   const cycles: readonly CycleSummary[] = useMemo(() => groupProgramsByCycle(programs), [programs]);
@@ -101,6 +121,8 @@ export function useWorkspace() {
     return (strength ?? activeCycle.programs[0])?.program;
   }, [activeCycle]);
 
+  const workspaceLocked = Boolean(localOwnerUserId && activeUserId !== localOwnerUserId);
+
   return {
     services,
     programs,
@@ -112,6 +134,9 @@ export function useWorkspace() {
     activeProgram,
     exerciseLibrary,
     recentExerciseKeys,
+    activeUserId,
+    localOwnerUserId,
+    workspaceLocked,
     error,
     refresh,
   };

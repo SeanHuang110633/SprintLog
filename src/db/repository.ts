@@ -183,6 +183,7 @@ export class TrainingRepository {
   constructor(private readonly db: IDBPDatabase<SprintLogDb>) {}
 
   async importProgram(input: unknown, now = new Date()): Promise<ImportResult> {
+    await this.assertWorkspaceAccess();
     const parsed = validateProgram(input);
     if (!parsed.success) throw new Error(`課表驗證失敗：${parsed.errors[0]?.path ?? '$'}`);
     const program = parsed.data;
@@ -216,6 +217,7 @@ export class TrainingRepository {
    * mainDistanceSource choices (P2-1).
    */
   async applyProgramImport(input: Program, options: ProgramApplyOptions = {}): Promise<ProgramApplyResult> {
+    await this.assertWorkspaceAccess();
     const now = options.now ?? new Date();
     const existingAll = await this.listPrograms();
     const previousEntry = existingAll.find((entry) => entry.programId === input.programId);
@@ -608,10 +610,12 @@ export class TrainingRepository {
   }
 
   async getProgram(programId: string): Promise<Program | null> {
+    await this.assertWorkspaceAccess();
     return (await this.db.get('programs', programId))?.program ?? null;
   }
 
   async listPrograms(): Promise<readonly StoredProgram[]> {
+    await this.assertWorkspaceAccess();
     return this.db.getAll('programs');
   }
 
@@ -620,6 +624,7 @@ export class TrainingRepository {
   }
 
   async listAllDailyRecords(): Promise<readonly DailyRecord[]> {
+    await this.assertWorkspaceAccess();
     return this.db.getAll('dailyRecords');
   }
 
@@ -628,23 +633,35 @@ export class TrainingRepository {
   }
 
   async confirmCloudProgram(userId: string, snapshot: Program, revision: number, fingerprint: string): Promise<boolean> {
-    const transaction = this.db.transaction(['programs', 'cloudVersions'], 'readwrite');
+    const normalized = userId.trim().toLowerCase();
+    const transaction = this.db.transaction(['programs', 'cloudVersions', 'settings'], 'readwrite');
+    const owner = await transaction.objectStore('settings').get('localOwnerUserId');
+    if (owner?.key === 'localOwnerUserId' && owner.value !== normalized) {
+      await transaction.done;
+      return false;
+    }
     const store = transaction.objectStore('programs');
     const current = await store.get(snapshot.programId);
     const unchanged = current && JSON.stringify(current.program) === JSON.stringify(snapshot);
     if (current && unchanged) await store.put({ ...current, metadataSyncStatus: 'synced' });
-    await transaction.objectStore('cloudVersions').put({ userId, kind: 'program', programId: snapshot.programId, date: '', revision, fingerprint });
+    await transaction.objectStore('cloudVersions').put({ userId: normalized, kind: 'program', programId: snapshot.programId, date: '', revision, fingerprint });
     await transaction.done;
     return Boolean(unchanged);
   }
 
   async confirmCloudRecord(userId: string, snapshot: DailyRecord, revision: number, fingerprint: string): Promise<boolean> {
-    const transaction = this.db.transaction(['dailyRecords', 'cloudVersions'], 'readwrite');
+    const normalized = userId.trim().toLowerCase();
+    const transaction = this.db.transaction(['dailyRecords', 'cloudVersions', 'settings'], 'readwrite');
+    const owner = await transaction.objectStore('settings').get('localOwnerUserId');
+    if (owner?.key === 'localOwnerUserId' && owner.value !== normalized) {
+      await transaction.done;
+      return false;
+    }
     const store = transaction.objectStore('dailyRecords');
     const current = await store.get([snapshot.programId, snapshot.date]);
     const unchanged = current?.localRevision === snapshot.localRevision && current.updatedAt === snapshot.updatedAt;
     if (current && unchanged) await store.put({ ...current, syncStatus: 'synced' });
-    await transaction.objectStore('cloudVersions').put({ userId, kind: 'record', programId: snapshot.programId, date: snapshot.date, revision, fingerprint });
+    await transaction.objectStore('cloudVersions').put({ userId: normalized, kind: 'record', programId: snapshot.programId, date: snapshot.date, revision, fingerprint });
     await transaction.done;
     return Boolean(unchanged);
   }
@@ -700,11 +717,13 @@ export class TrainingRepository {
   }
 
   async getActiveProgramId(): Promise<string | null> {
+    await this.assertWorkspaceAccess();
     const setting = await this.db.get('settings', 'activeProgramId');
     return setting?.key === 'activeProgramId' ? setting.value : null;
   }
 
   async setActiveProgramId(programId: string): Promise<void> {
+    await this.assertWorkspaceAccess();
     const transaction = this.db.transaction(['programs', 'settings'], 'readwrite');
     try {
       const entry = await transaction.objectStore('programs').get(programId);
@@ -720,6 +739,7 @@ export class TrainingRepository {
   }
 
   async getActiveCycleId(): Promise<string | null> {
+    await this.assertWorkspaceAccess();
     const setting = await this.db.get('settings', 'activeCycleId');
     if (setting?.key === 'activeCycleId') return setting.value;
     const activeProgramId = await this.getActiveProgramId();
@@ -759,6 +779,7 @@ export class TrainingRepository {
   }
 
   async updateProgramMetadata(programId: string, metadata: Pick<Program, 'name' | 'goal'>): Promise<StoredProgram> {
+    await this.assertWorkspaceAccess();
     const transaction = this.db.transaction('programs', 'readwrite');
     try {
       const store = transaction.objectStore('programs');
@@ -782,6 +803,7 @@ export class TrainingRepository {
   }
 
   async updateRunningCategoryOverride(programId: string, sessionId: string, category: string): Promise<StoredProgram> {
+    await this.assertWorkspaceAccess();
     const trimmed = category.trim();
     if (!trimmed) throw new Error('分類名稱不可為空白');
     const transaction = this.db.transaction('programs', 'readwrite');
@@ -812,11 +834,13 @@ export class TrainingRepository {
   }
 
   async getDailyRecord(programId: string, date: DateOnly): Promise<DailyRecord | null> {
+    await this.assertWorkspaceAccess();
     this.assertDate(date);
     return (await this.db.get('dailyRecords', [programId, date])) ?? null;
   }
 
   async listDailyRecords(programId: string, startDate: DateOnly, endDate: DateOnly): Promise<readonly DailyRecord[]> {
+    await this.assertWorkspaceAccess();
     this.assertDate(startDate);
     this.assertDate(endDate);
     if (startDate > endDate) throw new RangeError('結束日期不可早於開始日期');
@@ -853,6 +877,7 @@ export class TrainingRepository {
   }
 
   async getDailyView(programId: string, date: DateOnly): Promise<DailyView> {
+    await this.assertWorkspaceAccess();
     this.assertDate(date);
     const transaction = this.db.transaction(['programs', 'dailyRecords'], 'readonly');
     const program = (await transaction.objectStore('programs').get(programId))?.program;
@@ -869,6 +894,7 @@ export class TrainingRepository {
   }
 
   async getRunningDailyView(programId: string, date: DateOnly): Promise<RunningDailyView> {
+    await this.assertWorkspaceAccess();
     this.assertDate(date);
     const transaction = this.db.transaction(['programs', 'dailyRecords'], 'readonly');
     const program = (await transaction.objectStore('programs').get(programId))?.program;
@@ -895,6 +921,7 @@ export class TrainingRepository {
     mutate: (exercises: readonly DailyExerciseRecord[]) => readonly DailyExerciseRecord[],
     now = new Date(),
   ): Promise<DailyRecord> {
+    await this.assertWorkspaceAccess();
     this.assertDate(date);
     const transaction = this.db.transaction(['programs', 'dailyRecords'], 'readwrite');
     try {
@@ -935,6 +962,7 @@ export class TrainingRepository {
     mutate: (sessions: readonly RunningSessionRecord[]) => readonly RunningSessionRecord[],
     now = new Date(),
   ): Promise<DailyRecord> {
+    await this.assertWorkspaceAccess();
     this.assertDate(date);
     const transaction = this.db.transaction(['programs', 'dailyRecords'], 'readwrite');
     try {
@@ -995,17 +1023,127 @@ export class TrainingRepository {
   async getActiveUserId(): Promise<string> {
     const setting = await this.db.get('settings', 'activeUserId');
     return setting?.key === 'activeUserId' && setting.value.trim()
-      ? setting.value
+      ? setting.value.trim().toLowerCase()
       : DEFAULT_LOCAL_USER_ID;
   }
 
   async setActiveUserId(userId: string): Promise<void> {
-    const trimmed = userId.trim();
+    const trimmed = userId.trim().toLowerCase();
     if (!trimmed) throw new Error('使用者識別碼不可空白');
     await this.db.put('settings', { key: 'activeUserId', value: trimmed });
   }
 
+  async getLocalOwnerUserId(): Promise<string | null> {
+    const setting = await this.db.get('settings', 'localOwnerUserId');
+    return setting?.key === 'localOwnerUserId' && setting.value.trim()
+      ? setting.value.trim().toLowerCase()
+      : null;
+  }
+
+  async getUnboundLocalDataSummary(): Promise<Readonly<{
+    exercises: number;
+    mappings: number;
+    programs: number;
+    records: number;
+    hasAny: boolean;
+  }>> {
+    const [owner, defaultExercises, defaultMappings, programs, records] = await Promise.all([
+      this.getLocalOwnerUserId(),
+      this.db.getAllFromIndex('exerciseLibrary', 'by-user', DEFAULT_LOCAL_USER_ID),
+      this.db.getAllFromIndex('exerciseMappings', 'by-user', DEFAULT_LOCAL_USER_ID),
+      this.db.getAll('programs'),
+      this.db.getAll('dailyRecords'),
+    ]);
+    const unboundPrograms = owner === null ? programs.length : 0;
+    const unboundRecords = owner === null ? records.length : 0;
+    const exercises = defaultExercises.length;
+    const mappings = defaultMappings.length;
+    return {
+      exercises,
+      mappings,
+      programs: unboundPrograms,
+      records: unboundRecords,
+      hasAny: exercises > 0 || mappings > 0 || unboundPrograms > 0 || unboundRecords > 0,
+    };
+  }
+
+  /**
+   * Bind the local device workspace to a verified Cloudflare Access userId atomically.
+   * Only migrates DEFAULT_LOCAL_USER_ID ('local') exercises/mappings when explicitly confirmed.
+   */
+  async bindLocalWorkspaceToUser(
+    targetUserId: string,
+    options: Readonly<{ migrateDefaultLocalData?: boolean }> = {},
+  ): Promise<void> {
+    const uid = targetUserId.trim().toLowerCase();
+    if (!uid || uid === DEFAULT_LOCAL_USER_ID) {
+      throw new Error('必須提供有效的雲端使用者識別碼');
+    }
+    const tx = this.db.transaction(['settings', 'exerciseLibrary', 'exerciseMappings'], 'readwrite');
+    try {
+      const settings = tx.objectStore('settings');
+      const existingOwner = await settings.get('localOwnerUserId');
+      if (existingOwner?.key === 'localOwnerUserId' && existingOwner.value !== uid) {
+        throw new Error(`本機訓練資料已綁定至 ${existingOwner.value}，不可直接改綁為 ${uid}`);
+      }
+      await settings.put({ key: 'localOwnerUserId', value: uid });
+      await settings.put({ key: 'activeUserId', value: uid });
+
+      if (options.migrateDefaultLocalData) {
+        const exStore = tx.objectStore('exerciseLibrary');
+        const mapStore = tx.objectStore('exerciseMappings');
+        const localExercises = await exStore.index('by-user').getAll(DEFAULT_LOCAL_USER_ID);
+        for (const item of localExercises) {
+          const already = await exStore.get([uid, item.exerciseKey]);
+          if (!already) {
+            await exStore.put({ ...item, userId: uid, syncStatus: 'dirty' });
+          }
+          await exStore.delete([DEFAULT_LOCAL_USER_ID, item.exerciseKey]);
+        }
+        const localMappings = await mapStore.index('by-user').getAll(DEFAULT_LOCAL_USER_ID);
+        for (const item of localMappings) {
+          const already = await mapStore.get([uid, item.sourceKey]);
+          if (!already) {
+            await mapStore.put({ ...item, userId: uid, syncStatus: 'dirty' });
+          }
+          await mapStore.delete([DEFAULT_LOCAL_USER_ID, item.sourceKey]);
+        }
+      }
+      await tx.done;
+    } catch (error) {
+      try { tx.abort(); } catch { /* Already completed or aborted. */ }
+      await tx.done.catch(() => undefined);
+      throw error;
+    }
+  }
+
+  /** Switch active Exercise Library context without altering localOwnerUserId. */
+  async switchActiveUserContext(targetUserId: string): Promise<void> {
+    await this.setActiveUserId(targetUserId);
+  }
+
+  async isWorkspaceLocked(): Promise<boolean> {
+    const [owner, active] = await Promise.all([
+      this.getLocalOwnerUserId(),
+      this.getActiveUserId(),
+    ]);
+    return owner !== null && active !== owner;
+  }
+
+  async assertWorkspaceAccess(): Promise<void> {
+    const [owner, active] = await Promise.all([
+      this.getLocalOwnerUserId(),
+      this.getActiveUserId(),
+    ]);
+    if (owner !== null && active !== owner) {
+      throw new Error(
+        `目前帳戶（${active}）與本機訓練資料擁有者（${owner}）不一致，已鎖定原帳戶的私人課表、紀錄與備份快照存取。`,
+      );
+    }
+  }
+
   async createBackupCheckpoint(now = new Date()): Promise<string> {
+    await this.assertWorkspaceAccess();
     const checkpointId = crypto.randomUUID();
     const userId = await this.getActiveUserId();
     const [allPrograms, allRecords, activeSetting, activeCycleSetting, userExercises, userMappings] = await Promise.all([
@@ -1181,6 +1319,7 @@ export class TrainingRepository {
   }
 
   async isExerciseUsedInHistory(exerciseKey: string): Promise<boolean> {
+    if (await this.isWorkspaceLocked()) return false;
     const [programs, records] = await Promise.all([
       this.db.getAll('programs'),
       this.db.getAll('dailyRecords'),
@@ -1254,6 +1393,7 @@ export class TrainingRepository {
   }
 
   async getRecentExerciseKeys(limit = 12): Promise<readonly string[]> {
+    if (await this.isWorkspaceLocked()) return [];
     const records = await this.db.getAll('dailyRecords');
     const sorted = [...records]
       .filter((rec) => rec.recordType !== 'running')
@@ -1280,8 +1420,16 @@ export class TrainingRepository {
     fingerprint: string,
     localUserId?: string,
   ): Promise<boolean> {
-    const uid = localUserId ?? await this.getActiveUserId();
-    const transaction = this.db.transaction(['exerciseLibrary', 'cloudVersions'], 'readwrite');
+    const normalized = userId.trim().toLowerCase();
+    const uid = (localUserId ?? await this.getActiveUserId()).trim().toLowerCase();
+    if (uid !== normalized) return false;
+    const transaction = this.db.transaction(['exerciseLibrary', 'cloudVersions', 'settings'], 'readwrite');
+    const activeSetting = await transaction.objectStore('settings').get('activeUserId');
+    const currentActive = activeSetting?.key === 'activeUserId' ? activeSetting.value.trim().toLowerCase() : DEFAULT_LOCAL_USER_ID;
+    if (currentActive !== normalized) {
+      await transaction.done;
+      return false;
+    }
     const store = transaction.objectStore('exerciseLibrary');
     const current = await store.get([uid, snapshot.exerciseKey]);
     const unchanged = current && current.definition.updatedAt === snapshot.updatedAt && current.definition.name === snapshot.name;
@@ -1289,7 +1437,7 @@ export class TrainingRepository {
       await store.put({ ...current, syncStatus: 'synced' });
     }
     await transaction.objectStore('cloudVersions').put({
-      userId, kind: 'exercise', programId: snapshot.exerciseKey, date: '', revision, fingerprint,
+      userId: normalized, kind: 'exercise', programId: snapshot.exerciseKey, date: '', revision, fingerprint,
     });
     await transaction.done;
     return Boolean(unchanged);
@@ -1302,8 +1450,16 @@ export class TrainingRepository {
     fingerprint: string,
     localUserId?: string,
   ): Promise<boolean> {
-    const uid = localUserId ?? await this.getActiveUserId();
-    const transaction = this.db.transaction(['exerciseMappings', 'cloudVersions'], 'readwrite');
+    const normalized = userId.trim().toLowerCase();
+    const uid = (localUserId ?? await this.getActiveUserId()).trim().toLowerCase();
+    if (uid !== normalized) return false;
+    const transaction = this.db.transaction(['exerciseMappings', 'cloudVersions', 'settings'], 'readwrite');
+    const activeSetting = await transaction.objectStore('settings').get('activeUserId');
+    const currentActive = activeSetting?.key === 'activeUserId' ? activeSetting.value.trim().toLowerCase() : DEFAULT_LOCAL_USER_ID;
+    if (currentActive !== normalized) {
+      await transaction.done;
+      return false;
+    }
     const store = transaction.objectStore('exerciseMappings');
     const current = await store.get([uid, snapshot.sourceKey]);
     const unchanged = current && current.mapping.updatedAt === snapshot.updatedAt && current.mapping.targetExerciseKey === snapshot.targetExerciseKey;
@@ -1311,7 +1467,7 @@ export class TrainingRepository {
       await store.put({ ...current, syncStatus: 'synced' });
     }
     await transaction.objectStore('cloudVersions').put({
-      userId, kind: 'mapping', programId: snapshot.sourceKey, date: '', revision, fingerprint,
+      userId: normalized, kind: 'mapping', programId: snapshot.sourceKey, date: '', revision, fingerprint,
     });
     await transaction.done;
     return Boolean(unchanged);

@@ -676,6 +676,7 @@ describe('Phase 7.4 (Cases 23-28): Backup v1/v2, IndexedDB v5->v6 upgrade & Desk
     await desktop.repository.upsertExerciseMapping({ sourceKey: 'bb_squat', targetExerciseKey: 'barbell_squat' });
 
     const flakyCloud = new CloudService(desktop.repository, desktop.backup, cloud.apiFor('owner@example.com', { failNextPut: true }));
+    await flakyCloud.confirmBindLocalWorkspace('owner@example.com');
     const firstTry = await flakyCloud.sync();
     expect(firstTry.errors.length).toBe(1);
 

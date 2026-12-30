@@ -57,7 +57,7 @@ it('replays 0/7 to 8/7 from saved records and caps only the bar', async () => {
   await service.setExerciseCompletion(program.programId, '2026-10-06', id, true);
   await update('4 / 7 組');
   await service.editExercise(program.programId, '2026-10-06', id, {
-    name: '深蹲', primaryMuscle: 'quads', actualGroups: [{ sets: 3, reps: 8, weightKg: 80 }],
+    actualGroups: [{ sets: 3, reps: 8, weightKg: 80 }],
   });
   await update('3 / 7 組');
   await service.setExerciseCompletion(program.programId, '2026-10-06', id, false);
@@ -77,8 +77,11 @@ it('replays 0/7 to 8/7 from saved records and caps only the bar', async () => {
 it('switches weeks and programs, preserves collapse, and assigns actual sets to edited muscle', async () => {
   const view = render(<WeeklyProgressPanel program={program} selectedDate="2026-10-06" service={service} refreshToken={0} />);
   await waitFor(() => expect(screen.getByText('0 / 7 組')).toBeInTheDocument());
+  await service.replaceExerciseForDay(program.programId, '2026-10-06', plannedInstanceId('a', 'squat'), {
+    exerciseKey: 'romanian_deadlift', name: '羅馬尼亞硬舉', primaryMuscle: 'hamstrings',
+  });
   await service.editExercise(program.programId, '2026-10-06', plannedInstanceId('a', 'squat'), {
-    name: '深蹲', primaryMuscle: 'hamstrings', actualGroups: [{ sets: 2, reps: 8, weightKg: 80 }],
+    actualGroups: [{ sets: 2, reps: 8, weightKg: 80 }],
   });
   await service.setExerciseCompletion(program.programId, '2026-10-06', plannedInstanceId('a', 'squat'), true);
   view.rerender(<WeeklyProgressPanel program={program} selectedDate="2026-10-06" service={service} refreshToken={1} />);

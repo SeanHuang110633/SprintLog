@@ -4,6 +4,7 @@ import {
   ensurePlannedSnapshot,
   expandGroupsToActualSets,
   reindexActualSets,
+  resolveRootInstanceId,
   summarizeSetsToGroups,
 } from '../../domain/strength';
 import { MUSCLE_GROUPS } from '../../domain/types';
@@ -30,7 +31,13 @@ const actualSetInputSchema = z.object({
   completedAt: z.string().optional(),
 });
 
+/** General daily edit: strictly allows ONLY actualGroups and note (cannot alter exerciseKey/name/primaryMuscle). */
 const exerciseEditSchema = z.strictObject({
+  actualGroups: z.array(setGroupSchema),
+  note: z.string().trim().max(500, '備註不可超過 500 字').optional(),
+});
+
+const customExerciseInputSchema = z.strictObject({
   name: z.string().trim().min(1),
   primaryMuscle: z.enum(MUSCLE_GROUPS),
   actualGroups: z.array(setGroupSchema),
@@ -38,6 +45,11 @@ const exerciseEditSchema = z.strictObject({
 });
 
 export type ExerciseEdit = Readonly<{
+  actualGroups: readonly SetGroup[];
+  note?: string;
+}>;
+
+export type CustomExerciseInput = Readonly<{
   name: string;
   primaryMuscle: MuscleGroup;
   actualGroups: readonly SetGroup[];
@@ -69,14 +81,14 @@ function applySetsToExercise(
 ): DailyExerciseRecord {
   const reindexed = reindexActualSets(sets);
   const completedCount = reindexed.filter((s) => s.completed).length;
-  const next: DailyExerciseRecord = {
+  // P2-2: Preserve legacyGroupsOrderUnknown across weight/rep/completion/add/delete edits;
+  // it may ONLY be cleared by explicit user confirmation (confirmLegacySetOrder).
+  return {
     ...exercise,
     actualSets: reindexed,
     actualGroups: summarizeSetsToGroups(reindexed),
     completed: reindexed.length > 0 && completedCount === reindexed.length,
   };
-  delete (next as { legacyGroupsOrderUnknown?: boolean }).legacyGroupsOrderUnknown;
-  return next;
 }
 
 function editExercise(
@@ -214,21 +226,22 @@ export class TrainingService {
     ));
   }
 
+  /** General daily exercise edit: strictly updates only actualGroups & note; preserves exerciseKey, name, and primaryMuscle. */
   editExercise(programId: string, date: DateOnly, instanceId: string, input: ExerciseEdit) {
-    const { note, ...edit } = exerciseEditSchema.parse(input);
+    const { note, actualGroups } = exerciseEditSchema.parse(input);
     return this.repository.updateDailyRecord(programId, date, (exercises) => editExercise(
       exercises,
       instanceId,
       (exercise) => {
         const rest = { ...exercise };
         delete rest.note;
-        const nextCompleted = edit.actualGroups.length === 0 ? false : exercise.completed;
+        const nextCompleted = actualGroups.length === 0 ? false : exercise.completed;
         const nextActualSets = exercise.actualSets !== undefined
-          ? expandGroupsToActualSets(edit.actualGroups, nextCompleted)
+          ? expandGroupsToActualSets(actualGroups, nextCompleted)
           : undefined;
         return {
           ...rest,
-          ...edit,
+          actualGroups,
           ...(nextActualSets !== undefined ? { actualSets: nextActualSets } : {}),
           completed: nextCompleted,
           ...(note ? { note } : {}),
@@ -363,6 +376,63 @@ export class TrainingService {
     ));
   }
 
+  /**
+   * Reorder a single set up or down while keeping setIds immutable and preserving legacyGroupsOrderUnknown.
+   * Creates a pre-edit checkpoint snapshot before modifying legacy unconfirmed historical records.
+   */
+  async moveSingleSet(
+    programId: string,
+    date: DateOnly,
+    instanceId: string,
+    setId: string,
+    direction: 'up' | 'down',
+  ) {
+    const existingRecord = await this.repository.getDailyRecord(programId, date);
+    const existingExercise = existingRecord?.exercises.find((item) => item.instanceId === instanceId);
+    let checkpointId: string | undefined;
+    if (existingExercise?.legacyGroupsOrderUnknown) {
+      checkpointId = await this.repository.createBackupCheckpoint();
+    }
+    const record = await this.repository.updateDailyRecord(programId, date, (exercises) => editExercise(
+      exercises,
+      instanceId,
+      (exercise) => {
+        const sets = materializeSets(exercise);
+        const idx = sets.findIndex((s) => s.setId === setId);
+        if (idx < 0) throw new Error('找不到指定組次');
+        const targetIdx = direction === 'up' ? idx - 1 : idx + 1;
+        if (targetIdx < 0 || targetIdx >= sets.length) return exercise;
+        const swapped = [...sets];
+        const temp = swapped[idx];
+        swapped[idx] = swapped[targetIdx];
+        swapped[targetIdx] = temp;
+        return applySetsToExercise(exercise, swapped);
+      },
+    ));
+    return { record, checkpointId };
+  }
+
+  /**
+   * Explicitly confirm historical set order after user review/reordering (P2-2).
+   * Always creates a recoverable checkpoint snapshot before clearing legacyGroupsOrderUnknown.
+   */
+  async confirmLegacySetOrder(programId: string, date: DateOnly, instanceId: string) {
+    const checkpointId = await this.repository.createBackupCheckpoint();
+    const record = await this.repository.updateDailyRecord(programId, date, (exercises) => editExercise(
+      exercises,
+      instanceId,
+      (exercise) => {
+        if (exercise.actualSets === undefined) {
+          throw new Error('請先將舊版分組資料轉為逐組紀錄後再確認組序');
+        }
+        const next: DailyExerciseRecord = { ...exercise };
+        delete (next as { legacyGroupsOrderUnknown?: boolean }).legacyGroupsOrderUnknown;
+        return next;
+      },
+    ));
+    return { record, checkpointId };
+  }
+
   completeAllSets(programId: string, date: DateOnly, instanceId: string) {
     return this.setExerciseCompletion(programId, date, instanceId, true);
   }
@@ -404,8 +474,12 @@ export class TrainingService {
         return exercises.map((ex, i) => (i === idx ? updated : ex));
       }
 
-      // Case B: Mid-session replacement -> keep completed sets on original exerciseKey untouched,
-      // and move remaining uncompleted sets to a linked actual exercise entry!
+      // Case B: Mid-session replacement (supports unlimited chained replacements — P2-1!)
+      // Always link to the root original instanceId and preserve the root's plannedSnapshot.
+      const rootId = resolveRootInstanceId(target, exercises);
+      const rootExercise = exercises.find((ex) => ex.instanceId === rootId) ?? target;
+      const rootSnapshot = rootExercise.plannedSnapshot ?? ensurePlannedSnapshot(rootExercise) ?? snapshot;
+
       const keptOriginal = applySetsToExercise(
         {
           ...target,
@@ -425,8 +499,8 @@ export class TrainingService {
       const splitReplacement: DailyExerciseRecord = {
         instanceId: `custom:${crypto.randomUUID()}`,
         source: 'custom',
-        replacedFromInstanceId: target.instanceId,
-        ...(snapshot ? { plannedSnapshot: snapshot } : {}),
+        replacedFromInstanceId: rootId,
+        ...(rootSnapshot ? { plannedSnapshot: rootSnapshot } : {}),
         exerciseKey: replacement.exerciseKey,
         name: replacement.name,
         primaryMuscle: replacement.primaryMuscle,
@@ -452,7 +526,7 @@ export class TrainingService {
           throw new Error('此替換動作已有已完成組次，請先取消勾選或使用歷史動作重新指定，避免誤改實績歸屬');
         }
         const snap = exercise.plannedSnapshot;
-        const restoredSets = expandGroupsToActualSets(snap.plannedGroups, false);
+        const restoredSets = expandGroupsToActualSets(snap.plannedGroups, false, exercise.instanceId);
         return {
           ...exercise,
           exerciseKey: snap.exerciseKey,
@@ -533,9 +607,9 @@ export class TrainingService {
     ));
   }
 
-  addCustomExercise(programId: string, date: DateOnly, exerciseKey: string, input: ExerciseEdit) {
+  addCustomExercise(programId: string, date: DateOnly, exerciseKey: string, input: CustomExerciseInput) {
     if (!exerciseKey.trim()) throw new Error('動作種類 ID 不可空白');
-    const { note, ...edit } = exerciseEditSchema.parse(input);
+    const { note, ...edit } = customExerciseInputSchema.parse(input);
     const instanceId = `custom:${crypto.randomUUID()}`;
     const actualSets = expandGroupsToActualSets(edit.actualGroups, false);
     return this.repository.updateDailyRecord(programId, date, (exercises) => [
@@ -556,7 +630,17 @@ export class TrainingService {
     return this.repository.updateDailyRecord(programId, date, (exercises) => {
       const target = exercises.find((exercise) => exercise.instanceId === instanceId);
       if (!target || target.source !== 'custom') throw new Error('找不到當日自訂動作');
-      return exercises.filter((exercise) => exercise.instanceId !== instanceId);
+      const targetParent = target.replacedFromInstanceId;
+      // Re-link any legacy multi-hop child that pointed to the removed item so it never becomes orphaned
+      return exercises
+        .filter((exercise) => exercise.instanceId !== instanceId)
+        .map((exercise) => {
+          if (exercise.replacedFromInstanceId !== instanceId) return exercise;
+          if (targetParent) return { ...exercise, replacedFromInstanceId: targetParent };
+          const copy: DailyExerciseRecord = { ...exercise };
+          delete (copy as { replacedFromInstanceId?: string }).replacedFromInstanceId;
+          return copy;
+        });
     });
   }
 }

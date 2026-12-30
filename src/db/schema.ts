@@ -46,6 +46,7 @@ export type Setting =
   | Readonly<{ key: 'activeProgramId'; value: string }>
   | Readonly<{ key: 'activeCycleId'; value: string }>
   | Readonly<{ key: 'activeUserId'; value: string }>
+  | Readonly<{ key: 'localOwnerUserId'; value: string }>
   | Readonly<{ key: 'spreadsheetId'; value: string }>
   | Readonly<{ key: 'uiPreferences'; value: Record<string, boolean> }>;
 

@@ -369,6 +369,7 @@ describe('Running integration acceptance suite', () => {
       importSourceActuals: true,
     });
 
+    await desktopCloud.confirmBindLocalWorkspace('owner@example.com');
     const firstSync = await desktopCloud.sync();
     expect(firstSync).toMatchObject({ programs: 2, records: 1, conflicts: [], errors: [] });
 
@@ -431,7 +432,7 @@ describe('Running integration acceptance suite', () => {
     };
     await desktop.training.saveRunningSession('gpp1-running-2026-11-30', '2026-12-31', desktopEditConflict);
     const conflictSync = await desktopCloud.sync();
-    expect(conflictSync.conflicts).toContain('gpp1-running-2026-11-30 · 2026-12-31');
+    expect(conflictSync.conflicts).toContain('每日紀錄：gpp1-running-2026-11-30 · 2026-12-31');
     expect((await desktop.repository.getDailyRecord('gpp1-running-2026-11-30', '2026-12-31'))?.syncStatus).toBe('conflict');
 
     // Full backup export/import round-trip preserves cycle links, both plans, actuals, notes, missingPlanDates, and unknown fields

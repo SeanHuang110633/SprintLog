@@ -22,6 +22,13 @@ export type BackupItem = Readonly<{
   contentConflict?: boolean;
   localUnsynced?: boolean;
 }>;
+
+export const BACKUP_KIND_LABELS: Readonly<Record<BackupItem['kind'], string>> = {
+  program: '課表',
+  record: '每日紀錄',
+  exercise: '自訂動作',
+  mapping: '動作對應',
+};
 export type BackupPreview = Readonly<{
   data: BackupData;
   items: readonly BackupItem[];
@@ -127,12 +134,28 @@ export class BackupService {
   private async resolveActiveUserId(): Promise<string> {
     const setting = await this.db.get('settings', 'activeUserId');
     return setting?.key === 'activeUserId' && setting.value.trim()
-      ? setting.value
+      ? setting.value.trim().toLowerCase()
       : DEFAULT_LOCAL_USER_ID;
   }
 
+  private async assertWorkspaceAccess(explicitUserId?: string): Promise<string> {
+    const [activeUid, ownerSetting] = await Promise.all([
+      explicitUserId ? Promise.resolve(explicitUserId.trim().toLowerCase()) : this.resolveActiveUserId(),
+      this.db.get('settings', 'localOwnerUserId'),
+    ]);
+    const owner = ownerSetting?.key === 'localOwnerUserId' && ownerSetting.value.trim()
+      ? ownerSetting.value.trim().toLowerCase()
+      : null;
+    if (owner !== null && activeUid !== owner) {
+      throw new Error(
+        `目前帳戶（${activeUid}）與本機訓練資料擁有者（${owner}）不一致，已鎖定原帳戶的備份匯出、還原與快照存取。`,
+      );
+    }
+    return activeUid;
+  }
+
   async exportData(userId?: string): Promise<BackupData> {
-    const uid = userId ?? await this.resolveActiveUserId();
+    const uid = await this.assertWorkspaceAccess(userId);
     const transaction = this.db.transaction(
       ['programs', 'dailyRecords', 'settings', 'exerciseLibrary', 'exerciseMappings'],
       'readonly',
@@ -164,9 +187,9 @@ export class BackupService {
   parseJson(text: string): BackupParseResult { return parseBackupJson(text); }
 
   async previewImport(text: string, userId?: string): Promise<BackupPreview | { errors: readonly { path: string; reason: string }[] }> {
+    const uid = await this.assertWorkspaceAccess(userId);
     const parsed = parseBackupJson(text);
     if (!parsed.success) return { errors: parsed.errors };
-    const uid = userId ?? await this.resolveActiveUserId();
     const transaction = this.db.transaction(
       ['programs', 'dailyRecords', 'exerciseLibrary', 'exerciseMappings'],
       'readonly',
@@ -180,7 +203,7 @@ export class BackupService {
         key: exerciseItemKey(def.exerciseKey),
         programId: def.exerciseKey,
         kind: 'exercise',
-        label: `動作：${def.name}（${def.exerciseKey}）`,
+        label: `${def.name}（${def.exerciseKey}）`,
         status,
         localUnsynced: status === 'conflict' && existing !== undefined && existing.syncStatus !== 'synced',
       });
@@ -192,7 +215,7 @@ export class BackupService {
         key: mappingItemKey(mapping.sourceKey),
         programId: mapping.sourceKey,
         kind: 'mapping',
-        label: `動作對應：${mapping.sourceKey} → ${mapping.targetExerciseKey}`,
+        label: `${mapping.sourceKey} → ${mapping.targetExerciseKey}`,
         status,
         localUnsynced: status === 'conflict' && existing !== undefined && existing.syncStatus !== 'synced',
       });
@@ -234,10 +257,12 @@ export class BackupService {
   }
 
   async getCheckpoint(backupId: string): Promise<string | null> {
+    await this.assertWorkspaceAccess();
     return (await this.db.get('backupSnapshots', backupId))?.json ?? null;
   }
 
   async listCheckpoints(): Promise<readonly { backupId: string; createdAt: string }[]> {
+    await this.assertWorkspaceAccess();
     return (await this.db.getAll('backupSnapshots'))
       .map(({ backupId, createdAt }) => ({ backupId, createdAt }))
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
@@ -251,7 +276,7 @@ export class BackupService {
     importedExercises: number;
     importedMappings: number;
   }> {
-    const uid = userId ?? await this.resolveActiveUserId();
+    const uid = await this.assertWorkspaceAccess(userId);
     const selected = new Set(selectedKeys);
     const replacedProgramIds = new Set(preview.items.filter((item) => item.kind === 'program' && item.contentConflict && selected.has(item.key))
       .map((item) => item.key.slice('program:'.length)));

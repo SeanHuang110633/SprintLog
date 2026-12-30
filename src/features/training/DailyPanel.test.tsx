@@ -48,11 +48,13 @@ it('checks, edits multi-weight groups, cancels without saving, and restores afte
 
   fireEvent.click(screen.getByRole('button', { name: '編輯 深蹲' }));
   let form = screen.getByRole('form', { name: '編輯 深蹲' });
-  expect(within(form).getByLabelText('動作名稱')).toHaveFocus();
-  fireEvent.change(within(form).getByLabelText('動作名稱'), { target: { value: '暫時名稱' } });
+  expect(within(form).queryByLabelText('動作名稱')).not.toBeInTheDocument();
+  expect(within(form).queryByLabelText('主要肌群')).not.toBeInTheDocument();
+  expect(within(form).getByLabelText('組數')).toHaveFocus();
+  fireEvent.change(within(form).getByLabelText('重量 kg'), { target: { value: '999' } });
   fireEvent.click(within(form).getByRole('button', { name: '取消' }));
-  expect(screen.queryByText('暫時名稱')).not.toBeInTheDocument();
-  expect((await repository.getDailyRecord(program.programId, today))?.exercises[0].name).toBe('深蹲');
+  expect(screen.queryByText(/999 kg/)).not.toBeInTheDocument();
+  expect((await repository.getDailyRecord(program.programId, today))?.exercises[0].actualGroups[0].weightKg).toBe(80);
 
   fireEvent.click(screen.getByRole('button', { name: '編輯 深蹲' }));
   form = screen.getByRole('form', { name: '編輯 深蹲' });

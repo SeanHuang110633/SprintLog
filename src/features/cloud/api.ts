@@ -31,33 +31,39 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   catch { throw new CloudApiError('雲端回應格式不正確，請稍後重試', 502); }
 }
 
+function putHeaders(expectedUserId?: string): Record<string, string> {
+  return expectedUserId
+    ? { 'Content-Type': 'application/json', 'X-Expected-User': expectedUserId }
+    : { 'Content-Type': 'application/json' };
+}
+
 export class CloudApi {
   snapshot(): Promise<CloudSnapshot> { return request('/api/snapshot'); }
 
-  putProgram(program: Program, expectedRevision: number | null): Promise<CloudItem<Program>> {
+  putProgram(program: Program, expectedRevision: number | null, expectedUserId?: string): Promise<CloudItem<Program>> {
     return request(`/api/programs/${encodeURIComponent(program.programId)}`, {
-      method: 'PUT', headers: { 'Content-Type': 'application/json' },
+      method: 'PUT', headers: putHeaders(expectedUserId),
       body: JSON.stringify({ expectedRevision, data: program }),
     });
   }
 
-  putRecord(record: DailyRecord, expectedRevision: number | null): Promise<CloudItem<DailyRecord>> {
+  putRecord(record: DailyRecord, expectedRevision: number | null, expectedUserId?: string): Promise<CloudItem<DailyRecord>> {
     return request(`/api/records/${encodeURIComponent(record.programId)}/${encodeURIComponent(record.date)}`, {
-      method: 'PUT', headers: { 'Content-Type': 'application/json' },
+      method: 'PUT', headers: putHeaders(expectedUserId),
       body: JSON.stringify({ expectedRevision, data: record }),
     });
   }
 
-  putExercise(exercise: ExerciseDefinition, expectedRevision: number | null): Promise<CloudItem<ExerciseDefinition>> {
+  putExercise(exercise: ExerciseDefinition, expectedRevision: number | null, expectedUserId?: string): Promise<CloudItem<ExerciseDefinition>> {
     return request(`/api/exercises/${encodeURIComponent(exercise.exerciseKey)}`, {
-      method: 'PUT', headers: { 'Content-Type': 'application/json' },
+      method: 'PUT', headers: putHeaders(expectedUserId),
       body: JSON.stringify({ expectedRevision, data: exercise }),
     });
   }
 
-  putMapping(mapping: ExerciseKeyMapping, expectedRevision: number | null): Promise<CloudItem<ExerciseKeyMapping>> {
+  putMapping(mapping: ExerciseKeyMapping, expectedRevision: number | null, expectedUserId?: string): Promise<CloudItem<ExerciseKeyMapping>> {
     return request(`/api/mappings/${encodeURIComponent(mapping.sourceKey)}`, {
-      method: 'PUT', headers: { 'Content-Type': 'application/json' },
+      method: 'PUT', headers: putHeaders(expectedUserId),
       body: JSON.stringify({ expectedRevision, data: mapping }),
     });
   }

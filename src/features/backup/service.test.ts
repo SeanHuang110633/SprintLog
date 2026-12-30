@@ -48,8 +48,11 @@ afterEach(async () => {
 it('round trips programs and full snapshots, keeps a pre-import checkpoint, and marks records dirty', async () => {
   const training = new TrainingService(sourceRepo);
   const id = plannedInstanceId('day', 'squat');
+  await training.replaceExerciseForDay(program.programId, date, id, {
+    exerciseKey: 'romanian_deadlift', name: '羅馬尼亞硬舉', primaryMuscle: 'hamstrings',
+  });
   await training.editExercise(program.programId, date, id, {
-    name: '修改深蹲', primaryMuscle: 'hamstrings', actualGroups: [
+    actualGroups: [
       { sets: 2, reps: 8, weightKg: 80 }, { sets: 1, reps: 6, weightKg: 85 },
     ],
     note: '最後一組 RPE 8.5',

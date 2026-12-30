@@ -72,7 +72,7 @@ describe('IndexedDB daily records', () => {
     const storedBefore = await repository.getProgram('plan-a');
     expect(storedBefore && isStrengthProgram(storedBefore) ? storedBefore.sessions[0].exercises[0].plannedGroups[0].weightKg : null).toBe(80);
     const saved = await service.editExercise('plan-a', date, firstId, {
-      name: '窄站距深蹲', primaryMuscle: 'hamstrings', actualGroups: [{ sets: 2, reps: 6, weightKg: 95 }],
+      actualGroups: [{ sets: 2, reps: 6, weightKg: 95 }],
     });
     expect(saved.exercises).toHaveLength(2);
     expect(saved.exercises[0].actualGroups[0].weightKg).toBe(95);
@@ -85,7 +85,7 @@ describe('IndexedDB daily records', () => {
 
   it('preserves edited groups when unchecking and survives reopening', async () => {
     await service.editExercise('plan-a', date, firstId, {
-      name: '深蹲', primaryMuscle: 'quads', actualGroups: [{ sets: 2, reps: 7, weightKg: 85 }],
+      actualGroups: [{ sets: 2, reps: 7, weightKg: 85 }],
     });
     expect((await service.setExerciseCompletion('plan-a', date, firstId, true)).localRevision).toBe(2);
     const unchecked = await service.setExerciseCompletion('plan-a', date, firstId, false);
@@ -101,12 +101,12 @@ describe('IndexedDB daily records', () => {
 
   it('blocks zero-set completion and rolls back invalid edits without a revision bump', async () => {
     const zero = await service.editExercise('plan-a', date, firstId, {
-      name: '深蹲', primaryMuscle: 'quads', actualGroups: [],
+      actualGroups: [],
     });
     await expect(service.setExerciseCompletion('plan-a', date, firstId, true)).rejects.toThrow('零實際組數');
     expect(await repository.getDailyRecord('plan-a', date)).toEqual(zero);
     expect(() => service.editExercise('plan-a', date, firstId, {
-      name: '深蹲', primaryMuscle: 'quads', actualGroups: [{ sets: -1, reps: 5, weightKg: 5 }],
+      actualGroups: [{ sets: -1, reps: 5, weightKg: 5 }],
     })).toThrow();
     expect(await repository.getDailyRecord('plan-a', date)).toEqual(zero);
   });

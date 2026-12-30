@@ -11,14 +11,15 @@ export function projectPlannedExercises(program: Program, date: DateOnly): Daily
     .flatMap((session) => session.exercises.map((exercise) => {
       const note = exercise.note?.trim();
       const plannedGroups = exercise.plannedGroups.map((group) => ({ ...group }));
+      const instanceId = plannedInstanceId(session.sessionId, exercise.exerciseId);
       return {
-        instanceId: plannedInstanceId(session.sessionId, exercise.exerciseId),
+        instanceId,
         source: 'planned' as const,
         exerciseKey: exercise.exerciseKey,
         name: exercise.name,
         primaryMuscle: exercise.primaryMuscle,
         actualGroups: plannedGroups,
-        actualSets: expandGroupsToActualSets(plannedGroups, false),
+        actualSets: expandGroupsToActualSets(plannedGroups, false, instanceId),
         plannedSnapshot: {
           exerciseKey: exercise.exerciseKey,
           name: exercise.name,

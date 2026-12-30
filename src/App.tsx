@@ -35,91 +35,115 @@ export function App() {
         {workspace.error && <p role="alert" className="error-box">{workspace.error}</p>}
         {!workspace.services && !workspace.error && <p role="status">正在載入本機資料…</p>}
         {workspace.services && <>
-          {workspace.programs.length === 0 && <EmptyState />}
-          <ProgramPanel
-            service={workspace.services.programs}
-            programs={workspace.programs}
-            cycles={workspace.cycles}
-            activeProgramId={workspace.activeProgramId}
-            activeCycleId={workspace.activeCycleId}
-            exerciseLibrary={workspace.exerciseLibrary}
-            recentExerciseKeys={workspace.recentExerciseKeys}
-            onCreateCustomExercise={async (input) => {
-              const created = await workspace.services!.repository.createCustomExercise(input);
-              await workspace.refresh();
-              return created;
-            }}
-            onChange={async () => {
-              await workspace.refresh();
-              setImportRevision((current) => current + 1);
-              setProgressRefresh((current) => current + 1);
-            }}
-            beforeProgramChange={() => {
-              if (unsavedDailyEdit && !window.confirm('當日編輯尚未儲存，確定切換週期？')) return false;
-              setUnsavedDailyEdit(false);
-              setSelectedDate(toTaipeiDateOnly(new Date()));
-              return true;
-            }}
-          />
-          {activeProgram && <WeeklyProgressPanel
-            program={activeProgram}
-            cyclePrograms={activeCyclePrograms}
-            selectedDate={selectedDate}
-            onSelectDate={(nextDate) => {
-              if (unsavedDailyEdit && !window.confirm('當日編輯尚未儲存，確定離開？')) return;
-              setUnsavedDailyEdit(false);
-              setSelectedDate(nextDate);
-            }}
-            service={workspace.services.training}
-            refreshToken={progressRefresh}
-          />}
-          {activeProgram && <DailyPanel
-            key={`${workspace.activeCycleId ?? activeProgram.programId}:${importRevision}`}
-            program={activeProgram}
-            cyclePrograms={activeCyclePrograms}
-            selectedDate={selectedDate}
-            service={workspace.services.training}
-            exerciseLibrary={workspace.exerciseLibrary}
-            recentExerciseKeys={workspace.recentExerciseKeys}
-            onCreateCustomExercise={async (input) => {
-              const created = await workspace.services!.repository.createCustomExercise(input);
-              await workspace.refresh();
-              return created;
-            }}
-            onUnsavedChange={setUnsavedDailyEdit}
-            onDateChange={setSelectedDate}
-            onRecordSaved={() => {
-              setProgressRefresh((current) => current + 1);
-              void workspace.refresh();
-            }}
-          />}
+          {workspace.workspaceLocked ? (
+            <section className="panel" role="alert" aria-labelledby="workspace-lock-heading">
+              <h2 id="workspace-lock-heading">本機訓練工作區已鎖定</h2>
+              <p className="card-copy">
+                目前登入帳戶（<strong>{workspace.activeUserId}</strong>）與此裝置本機訓練資料擁有者（<strong>{workspace.localOwnerUserId}</strong>）不一致。
+                為保護原帳戶的私人課表、每日紀錄與本機備份快照，已暫停讀取、修改、匯出與還原原帳戶資料。
+              </p>
+              <p className="muted">
+                請切回原帳戶 <strong>{workspace.localOwnerUserId}</strong> 後，於下方「私人雲端同步」點選「檢查雲端連接」即可恢復存取；原帳戶離線時仍可正常使用自己的本機資料。
+              </p>
+            </section>
+          ) : (
+            <>
+              {workspace.programs.length === 0 && <EmptyState />}
+              <ProgramPanel
+                service={workspace.services.programs}
+                programs={workspace.programs}
+                cycles={workspace.cycles}
+                activeProgramId={workspace.activeProgramId}
+                activeCycleId={workspace.activeCycleId}
+                exerciseLibrary={workspace.exerciseLibrary}
+                recentExerciseKeys={workspace.recentExerciseKeys}
+                onCreateCustomExercise={async (input) => {
+                  const created = await workspace.services!.repository.createCustomExercise(input);
+                  await workspace.refresh();
+                  return created;
+                }}
+                onChange={async () => {
+                  await workspace.refresh();
+                  setImportRevision((current) => current + 1);
+                  setProgressRefresh((current) => current + 1);
+                }}
+                beforeProgramChange={() => {
+                  if (unsavedDailyEdit && !window.confirm('當日編輯尚未儲存，確定切換週期？')) return false;
+                  setUnsavedDailyEdit(false);
+                  setSelectedDate(toTaipeiDateOnly(new Date()));
+                  return true;
+                }}
+              />
+              {activeProgram && <WeeklyProgressPanel
+                program={activeProgram}
+                cyclePrograms={activeCyclePrograms}
+                selectedDate={selectedDate}
+                onSelectDate={(nextDate) => {
+                  if (unsavedDailyEdit && !window.confirm('當日編輯尚未儲存，確定離開？')) return;
+                  setUnsavedDailyEdit(false);
+                  setSelectedDate(nextDate);
+                }}
+                service={workspace.services.training}
+                refreshToken={progressRefresh}
+              />}
+              {activeProgram && <DailyPanel
+                key={`${workspace.activeCycleId ?? activeProgram.programId}:${importRevision}`}
+                program={activeProgram}
+                cyclePrograms={activeCyclePrograms}
+                selectedDate={selectedDate}
+                service={workspace.services.training}
+                exerciseLibrary={workspace.exerciseLibrary}
+                recentExerciseKeys={workspace.recentExerciseKeys}
+                onCreateCustomExercise={async (input) => {
+                  const created = await workspace.services!.repository.createCustomExercise(input);
+                  await workspace.refresh();
+                  return created;
+                }}
+                onUnsavedChange={setUnsavedDailyEdit}
+                onDateChange={setSelectedDate}
+                onRecordSaved={() => {
+                  setProgressRefresh((current) => current + 1);
+                  void workspace.refresh();
+                }}
+              />}
+            </>
+          )}
           <ExerciseLibraryPanel
+            key={`exlib:${workspace.activeUserId}`}
             repository={workspace.services.repository}
             library={workspace.exerciseLibrary}
             onChanged={async () => {
               await workspace.refresh();
+              setProgressRefresh((current) => current + 1);
             }}
           />
           <section className="panel data-sync-panel" aria-labelledby="data-sync-heading">
             <h2 id="data-sync-heading">備份與雲端同步</h2>
             <div className="data-sync-sections">
               <CloudPanel embedded repository={workspace.services.repository} backup={workspace.services.backup}
-                refreshToken={progressRefresh + importRevision} onRestored={async () => {
+                refreshToken={progressRefresh + importRevision}
+                onAccountChanged={async () => {
+                  await workspace.refresh();
+                  setProgressRefresh((current) => current + 1);
+                }}
+                onRestored={async () => {
                   await workspace.refresh();
                   setImportRevision((current) => current + 1);
                   setProgressRefresh((current) => current + 1);
                 }} />
-              <BackupPanel embedded service={workspace.services.backup}
-                beforeImport={() => !unsavedDailyEdit || window.confirm('當日編輯尚未儲存，確定匯入備份？')}
-                onImported={async () => {
-                  await workspace.refresh();
-                  setUnsavedDailyEdit(false);
-                  setImportRevision((current) => current + 1);
-                  setProgressRefresh((current) => current + 1);
-                }} />
+              {!workspace.workspaceLocked && (
+                <BackupPanel embedded service={workspace.services.backup}
+                  beforeImport={() => !unsavedDailyEdit || window.confirm('當日編輯尚未儲存，確定匯入備份？')}
+                  onImported={async () => {
+                    await workspace.refresh();
+                    setUnsavedDailyEdit(false);
+                    setImportRevision((current) => current + 1);
+                    setProgressRefresh((current) => current + 1);
+                  }} />
+              )}
             </div>
           </section>
-          {import.meta.env.VITE_ENABLE_LEGACY_GOOGLE_MIGRATION === 'true' && import.meta.env.VITE_GOOGLE_CLIENT_ID
+          {!workspace.workspaceLocked && import.meta.env.VITE_ENABLE_LEGACY_GOOGLE_MIGRATION === 'true' && import.meta.env.VITE_GOOGLE_CLIENT_ID
             && <details className="legacy-migration" onToggle={(event) => setLegacyOpen(event.currentTarget.open)}>
             <summary>從舊 Google 試算表補回紀錄</summary>
             {legacyOpen && <GoogleConnectionPanel migrationOnly repository={workspace.services.repository} backup={workspace.services.backup}

@@ -1,6 +1,6 @@
 import type { DailyRecord, ExerciseDefinition, ExerciseKeyMapping, Program } from '../../domain/types';
 
-export type CloudItem<T> = Readonly<{ data: T; revision: number }>;
+export type CloudItem<T> = Readonly<{ data: T; revision: number; userId?: string }>;
 export type CloudSnapshot = Readonly<{
   userId: string;
   programs: readonly CloudItem<Program>[];

@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { ChangeEvent } from 'react';
-import type { BackupPreview, BackupService } from './service';
+import { BACKUP_KIND_LABELS, type BackupPreview, type BackupService } from './service';
 
 type Props = Readonly<{ service: BackupService; onImported: () => Promise<void>; beforeImport?: () => boolean; embedded?: boolean }>;
 
@@ -82,7 +82,13 @@ export function BackupPanel({ service, onImported, beforeImport, embedded = fals
       await onImported();
       setPreview(null);
       setErrors([]);
-      setMessage(`已匯入 ${result.importedPrograms} 個週期、${result.importedRecords} 筆每日紀錄；套用前的本機快照已保存。`);
+      const parts = [
+        `${result.importedPrograms} 個課表`,
+        `${result.importedRecords} 筆每日紀錄`,
+      ];
+      if (result.importedExercises > 0) parts.push(`${result.importedExercises} 個自訂動作`);
+      if (result.importedMappings > 0) parts.push(`${result.importedMappings} 筆動作對應`);
+      setMessage(`已匯入 ${parts.join('、')}；套用前的本機快照已保存。`);
     } catch (reason) {
       setErrors([reason instanceof Error ? reason.message : '匯入失敗，請重試']);
       try { setCheckpoints(await service.listCheckpoints()); } catch { /* Keep the import error visible. */ }
@@ -123,7 +129,7 @@ export function BackupPanel({ service, onImported, beforeImport, embedded = fals
             disabled={item.kind === 'program' && item.status === 'identical'}
             onChange={(event) => setSelected((current) => event.target.checked
               ? [...current, item.key] : current.filter((key) => key !== item.key))} />
-          <span>{item.kind === 'program' ? '週期' : '每日紀錄'}：{item.label}（{item.status === 'new' ? '新增' : item.status === 'conflict' ? (item.localUnsynced ? '有差異 · 本機未同步' : '有差異') : '相同'}）</span>
+          <span>{BACKUP_KIND_LABELS[item.kind]}：{item.label}（{item.status === 'new' ? '新增' : item.status === 'conflict' ? (item.localUnsynced ? '有差異 · 本機未同步' : '有差異') : '相同'}）</span>
         </label>)}
         <button type="button" onClick={apply} disabled={busy || selected.length === 0}>套用選取項目</button>
       </div>}
