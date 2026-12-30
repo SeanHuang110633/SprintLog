@@ -37,7 +37,14 @@ function putHeaders(expectedUserId?: string): Record<string, string> {
     : { 'Content-Type': 'application/json' };
 }
 
+export type CloudIdentity = Readonly<{
+  authenticated: true;
+  userId: string;
+}>;
+
 export class CloudApi {
+  identity(): Promise<CloudIdentity> { return request('/api/me'); }
+
   snapshot(): Promise<CloudSnapshot> { return request('/api/snapshot'); }
 
   putProgram(program: Program, expectedRevision: number | null, expectedUserId?: string): Promise<CloudItem<Program>> {

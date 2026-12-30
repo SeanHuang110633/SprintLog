@@ -47,6 +47,7 @@ export function ExerciseForm(props: Props) {
     onDirty,
   } = props;
   const isEditingExisting = Boolean(exercise);
+  const isPerSetExercise = Boolean(exercise && exercise.actualSets !== undefined);
   const [name, setName] = useState(exercise?.name ?? '');
   const [exerciseKey, setExerciseKey] = useState(exercise?.exerciseKey ?? '');
   const [muscle, setMuscle] = useState<MuscleGroup>(exercise?.primaryMuscle ?? 'quads');
@@ -58,14 +59,17 @@ export function ExerciseForm(props: Props) {
   const [error, setError] = useState<string | null>(null);
   const firstInput = useRef<HTMLInputElement>(null);
   const firstGroupInput = useRef<HTMLInputElement>(null);
+  const noteInput = useRef<HTMLTextAreaElement>(null);
 
   useEffect(() => {
-    if (isEditingExisting) {
+    if (isPerSetExercise) {
+      noteInput.current?.focus();
+    } else if (isEditingExisting) {
       firstGroupInput.current?.focus();
     } else {
       firstInput.current?.focus();
     }
-  }, [isEditingExisting]);
+  }, [isEditingExisting, isPerSetExercise]);
 
   function updateGroup(index: number, field: keyof GroupInput, value: string) {
     setGroups((current) => current.map((group, position) => position === index ? { ...group, [field]: value } : group));
@@ -75,24 +79,36 @@ export function ExerciseForm(props: Props) {
   async function submit(event: FormEvent) {
     event.preventDefault();
     try {
-      if (groups.some((group) => Object.values(group).some((value) => value.trim() === ''))) {
-        throw new Error('組數、次數與重量都必須填寫');
-      }
       if (note.trim().length > 500) {
         throw new Error('備註不可超過 500 字');
       }
-      const parsedGroups = groups.map((group) => ({
-        sets: Number(group.sets), reps: Number(group.reps), weightKg: Number(group.weightKg),
-      }));
 
       if (props.exercise) {
-        await props.onSave({ actualGroups: parsedGroups, note });
+        // P1: Per-set actualSets exercises strictly edit ONLY note (preserving all setIds & completed states!)
+        if (props.exercise.actualSets !== undefined) {
+          await props.onSave({ note });
+        } else {
+          if (groups.some((group) => Object.values(group).some((value) => value.trim() === ''))) {
+            throw new Error('組數、次數與重量都必須填寫');
+          }
+          await props.onSave({
+            actualGroups: groups.map((group) => ({
+              sets: Number(group.sets), reps: Number(group.reps), weightKg: Number(group.weightKg),
+            })),
+            note,
+          });
+        }
       } else {
         if (!name.trim() || !exerciseKey.trim()) throw new Error('名稱與動作種類 ID 不可空白');
+        if (groups.some((group) => Object.values(group).some((value) => value.trim() === ''))) {
+          throw new Error('組數、次數與重量都必須填寫');
+        }
         await props.onSave({
           name,
           primaryMuscle: muscle,
-          actualGroups: parsedGroups,
+          actualGroups: groups.map((group) => ({
+            sets: Number(group.sets), reps: Number(group.reps), weightKg: Number(group.weightKg),
+          })),
           note,
         }, exerciseKey);
       }
@@ -102,14 +118,20 @@ export function ExerciseForm(props: Props) {
     }
   }
 
-  return <form className="exercise-form" onSubmit={submit} aria-label={exercise ? `編輯 ${exercise.name}` : '新增自訂動作'}>
+  const formAriaLabel = exercise
+    ? (isPerSetExercise ? `編輯備註 ${exercise.name}` : `編輯 ${exercise.name}`)
+    : '新增自訂動作';
+
+  return <form className="exercise-form" onSubmit={submit} aria-label={formAriaLabel}>
     {exercise ? (
       <div className="edit-identity-summary">
         <p className="muted" style={{ margin: 0 }}>
           <strong>{exercise.name}</strong>（{MUSCLE_LABELS[exercise.primaryMuscle]} · <code>{exercise.exerciseKey}</code>）
         </p>
         <p className="muted" style={{ margin: '4px 0 10px' }}>
-          一般編輯僅調整重量、次數、組次與備註。更換動作請使用「替換動作」，修正歷史錯誤紀錄請使用「重新指定動作」，修改動作定義請前往「動作資料庫」。
+          {isPerSetExercise
+            ? '重量、次數與組數請直接於上方逐組紀錄調整；此處僅編輯備註，不會影響已完成組次。'
+            : '舊版分組紀錄可於此調整組別與備註。更換動作請使用「替換動作」，修改定義請前往「動作資料庫」。'}
         </p>
         {(props.onOpenReplace || props.onOpenReassign) && !exercise.removedFromDay && (
           <div className="button-row" style={{ marginTop: 0, marginBottom: 12 }}>
@@ -144,22 +166,24 @@ export function ExerciseForm(props: Props) {
         </div>
       </>
     )}
-    <div className="groups-editor">
-      {groups.map((group, index) => <div className="group-row" key={index}>
-        <label>組數<input ref={index === 0 ? firstGroupInput : undefined} type="number" min="1" step="1" value={group.sets} onChange={(event) => updateGroup(index, 'sets', event.target.value)} required /></label>
-        <label>次數<input type="number" min="1" step="1" value={group.reps} onChange={(event) => updateGroup(index, 'reps', event.target.value)} required /></label>
-        <label>重量 kg<input type="number" min="0" step="any" value={group.weightKg} onChange={(event) => updateGroup(index, 'weightKg', event.target.value)} required /></label>
-        <button type="button" className="subtle-button" onClick={() => { setGroups((current) => current.filter((_, position) => position !== index)); onDirty(); }}>移除這組</button>
-      </div>)}
-      <button type="button" className="subtle-button" onClick={() => { setGroups((current) => [...current, { sets: '1', reps: '8', weightKg: '0' }]); onDirty(); }}>新增重量組別</button>
-    </div>
+    {!isPerSetExercise && (
+      <div className="groups-editor">
+        {groups.map((group, index) => <div className="group-row" key={index}>
+          <label>組數<input ref={index === 0 ? firstGroupInput : undefined} type="number" min="1" step="1" value={group.sets} onChange={(event) => updateGroup(index, 'sets', event.target.value)} required /></label>
+          <label>次數<input type="number" min="1" step="1" value={group.reps} onChange={(event) => updateGroup(index, 'reps', event.target.value)} required /></label>
+          <label>重量 kg<input type="number" min="0" step="any" value={group.weightKg} onChange={(event) => updateGroup(index, 'weightKg', event.target.value)} required /></label>
+          <button type="button" className="subtle-button" onClick={() => { setGroups((current) => current.filter((_, position) => position !== index)); onDirty(); }}>移除這組</button>
+        </div>)}
+        <button type="button" className="subtle-button" onClick={() => { setGroups((current) => [...current, { sets: '1', reps: '8', weightKg: '0' }]); onDirty(); }}>新增重量組別</button>
+      </div>
+    )}
     <div className="form-grid note-field">
-      <label>備註（選填）<textarea rows={2} maxLength={500} placeholder="例如：手感、RPE、技術提醒或組間休息"
+      <label>備註（選填）<textarea ref={noteInput} rows={2} maxLength={500} placeholder="例如：手感、RPE、技術提醒或組間休息"
         value={note} onChange={(event) => { setNote(event.target.value); onDirty(); }} /></label>
     </div>
     {error && <p role="alert" className="error-box">{error}</p>}
     <div className="button-row">
-      <button type="submit" disabled={saving}>保存當日修改</button>
+      <button type="submit" disabled={saving}>{isPerSetExercise ? '保存備註' : '保存當日修改'}</button>
       <button type="button" className="subtle-button" onClick={onCancel}>取消</button>
     </div>
     {pickerOpen && exerciseLibrary && (

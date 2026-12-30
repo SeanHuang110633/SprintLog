@@ -318,6 +318,9 @@ export function createWorker(authOptions?: AccessVerifierOptions) {
         }
       }
       try {
+        if (url.pathname === '/api/me' && request.method === 'GET') {
+          return json({ authenticated: true, userId });
+        }
         if (url.pathname === '/api/snapshot' && request.method === 'GET') {
           return await snapshot(env.DB, userId);
         }

@@ -78,6 +78,9 @@ export function useDailyTraining(
     }
   }, [applyRecord, key]);
 
+  const updateNote = useCallback((instanceId: string, note?: string) => commit(
+    () => service.updateExerciseNote(programId, date, instanceId, note),
+  ), [commit, service, programId, date]);
   const setCompletion = useCallback((instanceId: string, completed: boolean) => commit(
     () => service.setExerciseCompletion(programId, date, instanceId, completed),
   ), [commit, service, programId, date]);
@@ -131,7 +134,7 @@ export function useDailyTraining(
   ), [commit, service, programId, date]);
 
   return {
-    view, error, saving, pendingEdit, saveEdit, retryEdit,
+    view, error, saving, pendingEdit, saveEdit, retryEdit, updateNote,
     setCompletion, setRemoved, addCustom, removeCustom,
     updateSets, toggleSet, addSet, duplicateLastSet, quickAddSets, deleteSet, moveSet, confirmLegacyOrder, completeAllSets,
     replaceExercise, restoreOriginal, reassignHistorical, convertLegacyGroups,

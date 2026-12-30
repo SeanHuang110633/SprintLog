@@ -40,44 +40,45 @@ async function showPanel() {
   return view;
 }
 
-it('checks, edits multi-weight groups, cancels without saving, and restores after remount', async () => {
+it('checks, edits per-set values, cancels note edit without saving, and restores after remount', async () => {
   const view = await showPanel();
   const check = screen.getByRole('checkbox', { name: '深蹲：未完成' });
   fireEvent.click(check);
   await waitFor(() => expect(screen.getByRole('checkbox', { name: '深蹲：已完成' })).toBeChecked());
 
-  fireEvent.click(screen.getByRole('button', { name: '編輯 深蹲' }));
-  let form = screen.getByRole('form', { name: '編輯 深蹲' });
+  fireEvent.click(screen.getByRole('button', { name: '編輯備註 深蹲' }));
+  const form = screen.getByRole('form', { name: '編輯備註 深蹲' });
   expect(within(form).queryByLabelText('動作名稱')).not.toBeInTheDocument();
   expect(within(form).queryByLabelText('主要肌群')).not.toBeInTheDocument();
-  expect(within(form).getByLabelText('組數')).toHaveFocus();
-  fireEvent.change(within(form).getByLabelText('重量 kg'), { target: { value: '999' } });
+  expect(within(form).queryByLabelText('組數')).not.toBeInTheDocument();
+  expect(within(form).getByLabelText('備註（選填）')).toHaveFocus();
+  fireEvent.change(within(form).getByLabelText('備註（選填）'), { target: { value: '未儲存備註' } });
   fireEvent.click(within(form).getByRole('button', { name: '取消' }));
-  expect(screen.queryByText(/999 kg/)).not.toBeInTheDocument();
+  expect(screen.queryByText('未儲存備註')).not.toBeInTheDocument();
   expect((await repository.getDailyRecord(program.programId, today))?.exercises[0].actualGroups[0].weightKg).toBe(80);
 
-  fireEvent.click(screen.getByRole('button', { name: '編輯 深蹲' }));
-  form = screen.getByRole('form', { name: '編輯 深蹲' });
-  fireEvent.change(within(form).getByLabelText('組數'), { target: { value: '2' } });
-  fireEvent.click(within(form).getByRole('button', { name: '新增重量組別' }));
-  const sets = within(form).getAllByLabelText('組數');
-  const reps = within(form).getAllByLabelText('次數');
-  const weights = within(form).getAllByLabelText('重量 kg');
-  fireEvent.change(sets[1], { target: { value: '2' } });
-  fireEvent.change(reps[1], { target: { value: '6' } });
-  fireEvent.change(weights[1], { target: { value: '85' } });
-  fireEvent.submit(form);
-  await waitFor(() => expect(screen.getByText('85 kg × 6 次 × 2 組')).toBeInTheDocument());
+  // Edit per-set weights & reps directly on sets 3 and 4
+  fireEvent.change(screen.getByLabelText('深蹲 第 3 組重量'), { target: { value: '85' } });
+  fireEvent.change(screen.getByLabelText('深蹲 第 3 組次數'), { target: { value: '6' } });
+  fireEvent.change(screen.getByLabelText('深蹲 第 4 組重量'), { target: { value: '85' } });
+  fireEvent.change(screen.getByLabelText('深蹲 第 4 組次數'), { target: { value: '6' } });
+  fireEvent.blur(screen.getByLabelText('深蹲 第 4 組次數'));
+
+  await waitFor(async () => {
+    const saved = await repository.getDailyRecord(program.programId, today);
+    expect(saved?.exercises[0].actualSets?.[3]?.weightKg).toBe(85);
+    expect(saved?.exercises[0].actualSets?.[3]?.reps).toBe(6);
+  });
   const saved = await repository.getDailyRecord(program.programId, today);
   expect(saved?.exercises[0].actualGroups).toHaveLength(2);
   expect(saved?.exercises[0].completed).toBe(true);
   fireEvent.click(screen.getByRole('checkbox', { name: '深蹲：已完成' }));
   await waitFor(() => expect(screen.getByRole('checkbox', { name: '深蹲：未完成' })).not.toBeChecked());
-  expect((await repository.getDailyRecord(program.programId, today))?.exercises[0].actualGroups[1].weightKg).toBe(85);
+  expect((await repository.getDailyRecord(program.programId, today))?.exercises[0].actualSets?.[3]?.weightKg).toBe(85);
 
   view.unmount();
   await showPanel();
-  expect(screen.getByText('85 kg × 6 次 × 2 組')).toBeInTheDocument();
+  expect(screen.getByLabelText('深蹲 第 4 組重量')).toHaveValue(85);
   expect(screen.getByRole('checkbox', { name: '深蹲：未完成' })).not.toBeChecked();
 });
 
@@ -119,11 +120,10 @@ it('separates dates, supports custom and removed actions, and guards unsaved nav
 
 it('shows a save error when a zero-set exercise is marked complete', async () => {
   await showPanel();
-  fireEvent.click(screen.getByRole('button', { name: '編輯 深蹲' }));
-  const form = screen.getByRole('form', { name: '編輯 深蹲' });
-  fireEvent.click(within(form).getByRole('button', { name: '移除這組' }));
-  fireEvent.submit(form);
-  await waitFor(() => expect(screen.queryByRole('form', { name: '編輯 深蹲' })).not.toBeInTheDocument());
+  for (let remaining = 4; remaining > 0; remaining -= 1) {
+    fireEvent.click(screen.getByRole('button', { name: '刪除 深蹲 第 1 組' }));
+    await waitFor(() => expect(screen.queryAllByRole('button', { name: /刪除 深蹲 第/ })).toHaveLength(remaining - 1));
+  }
   fireEvent.click(screen.getByRole('checkbox', { name: '深蹲：未完成' }));
   await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('零實際組數'));
   expect((await repository.getDailyRecord(program.programId, today))?.exercises[0].completed).toBe(false);
@@ -160,7 +160,7 @@ it('hides visible date label while preserving aria-label and places card actions
   expect(row).not.toBeNull();
   const actions = row?.querySelector('.exercise-actions');
   expect(actions).not.toBeNull();
-  expect(within(actions as HTMLElement).getByRole('button', { name: '編輯 深蹲' })).toBeInTheDocument();
+  expect(within(actions as HTMLElement).getByRole('button', { name: '編輯備註 深蹲' })).toBeInTheDocument();
   expect(within(actions as HTMLElement).getByRole('button', { name: '深蹲：從當日移除' })).toBeInTheDocument();
 });
 
@@ -169,8 +169,8 @@ it('saves, displays, updates, and clears per-exercise notes on planned and custo
   expect(view.container.querySelector('.exercise-note')).toBeNull();
 
   // Add note on planned exercise
-  fireEvent.click(screen.getByRole('button', { name: '編輯 深蹲' }));
-  let form = screen.getByRole('form', { name: '編輯 深蹲' });
+  fireEvent.click(screen.getByRole('button', { name: '編輯備註 深蹲' }));
+  let form = screen.getByRole('form', { name: '編輯備註 深蹲' });
   fireEvent.change(within(form).getByLabelText('備註（選填）'), { target: { value: '  RPE 8\n第三組速度稍慢  ' } });
   fireEvent.submit(form);
   await waitFor(() => expect(view.container.querySelector('.exercise-note')).toHaveTextContent('RPE 8 第三組速度稍慢'));
@@ -182,8 +182,8 @@ it('saves, displays, updates, and clears per-exercise notes on planned and custo
   expect((await repository.getDailyRecord(program.programId, today))?.exercises[0].note).toBe('RPE 8\n第三組速度稍慢');
 
   // Clear note -> omits note field and hides note block
-  fireEvent.click(screen.getByRole('button', { name: '編輯 深蹲' }));
-  form = screen.getByRole('form', { name: '編輯 深蹲' });
+  fireEvent.click(screen.getByRole('button', { name: '編輯備註 深蹲' }));
+  form = screen.getByRole('form', { name: '編輯備註 深蹲' });
   fireEvent.change(within(form).getByLabelText('備註（選填）'), { target: { value: '   ' } });
   fireEvent.submit(form);
   await waitFor(() => expect(remounted.container.querySelector('.exercise-note')).toBeNull());

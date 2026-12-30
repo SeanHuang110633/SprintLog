@@ -511,4 +511,18 @@ describe('Cloudflare Worker API with Access JWT and SQLite', () => {
     };
     expect((await call('/api/records/test-cycle/2026-10-25', 'PUT', { expectedRevision: 1, data: legacyV1ClientRecord })).status).toBe(409);
   });
+
+  it('serves lightweight GET /api/me for startup identity verification without touching D1', async () => {
+    const { call } = setup();
+    // Unauthenticated -> 401
+    expect((await call('/api/me', 'GET', undefined, '', false)).status).toBe(401);
+    // Authenticated -> 200 with normalized userId & no-store cache header
+    const res = await call('/api/me', 'GET', undefined, 'OWNER@EXAMPLE.COM');
+    expect(res.status).toBe(200);
+    expect(res.headers.get('Cache-Control')).toBe('no-store');
+    expect(await res.json()).toEqual({ authenticated: true, userId: 'owner@example.com' });
+    // JWKS failure -> 503
+    const down = setup(async () => new Response('down', { status: 503 }));
+    expect((await down.call('/api/me', 'GET')).status).toBe(503);
+  });
 });

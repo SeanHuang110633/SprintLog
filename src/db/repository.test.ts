@@ -71,9 +71,10 @@ describe('IndexedDB daily records', () => {
     (projection.exercises[0].actualGroups[0] as { weightKg: number }).weightKg = 999;
     const storedBefore = await repository.getProgram('plan-a');
     expect(storedBefore && isStrengthProgram(storedBefore) ? storedBefore.sessions[0].exercises[0].plannedGroups[0].weightKg : null).toBe(80);
-    const saved = await service.editExercise('plan-a', date, firstId, {
-      actualGroups: [{ sets: 2, reps: 6, weightKg: 95 }],
-    });
+    const saved = await service.updateExerciseSets('plan-a', date, firstId, [
+      { weightKg: 95, reps: 6, completed: false },
+      { weightKg: 95, reps: 6, completed: false },
+    ]);
     expect(saved.exercises).toHaveLength(2);
     expect(saved.exercises[0].actualGroups[0].weightKg).toBe(95);
     expect(saved.localRevision).toBe(1);
@@ -83,10 +84,11 @@ describe('IndexedDB daily records', () => {
     expect(storedAfter && isStrengthProgram(storedAfter) ? storedAfter.sessions[0].exercises[0].plannedGroups[0].weightKg : null).toBe(80);
   });
 
-  it('preserves edited groups when unchecking and survives reopening', async () => {
-    await service.editExercise('plan-a', date, firstId, {
-      actualGroups: [{ sets: 2, reps: 7, weightKg: 85 }],
-    });
+  it('preserves edited sets when unchecking and survives reopening', async () => {
+    await service.updateExerciseSets('plan-a', date, firstId, [
+      { weightKg: 85, reps: 7, completed: false },
+      { weightKg: 85, reps: 7, completed: false },
+    ]);
     expect((await service.setExerciseCompletion('plan-a', date, firstId, true)).localRevision).toBe(2);
     const unchecked = await service.setExerciseCompletion('plan-a', date, firstId, false);
     expect(unchecked.localRevision).toBe(3);
@@ -100,9 +102,7 @@ describe('IndexedDB daily records', () => {
   });
 
   it('blocks zero-set completion and rolls back invalid edits without a revision bump', async () => {
-    const zero = await service.editExercise('plan-a', date, firstId, {
-      actualGroups: [],
-    });
+    const zero = await service.updateExerciseSets('plan-a', date, firstId, []);
     await expect(service.setExerciseCompletion('plan-a', date, firstId, true)).rejects.toThrow('零實際組數');
     expect(await repository.getDailyRecord('plan-a', date)).toEqual(zero);
     expect(() => service.editExercise('plan-a', date, firstId, {

@@ -9,6 +9,7 @@ type Props = Readonly<{
   repository: TrainingRepository;
   backup: BackupService;
   api?: CloudApi;
+  workspaceLocked?: boolean;
   refreshToken?: number;
   onRestored?: () => Promise<void>;
   onAccountChanged?: () => Promise<void>;
@@ -19,6 +20,7 @@ export function CloudPanel({
   repository,
   backup,
   api: externalApi,
+  workspaceLocked = false,
   refreshToken,
   onRestored,
   onAccountChanged,
@@ -50,10 +52,10 @@ export function CloudPanel({
     void repository.getLocalOwnerUserId().then((owner) => {
       if (!active) return;
       setLocalOwnerUserId(owner);
-      if (owner && !userId) setUserId(owner);
-    });
+      if (owner && !userId && !workspaceLocked) setUserId(owner);
+    }).catch(() => undefined);
     return () => { active = false; };
-  }, [repository, refreshToken, userId]);
+  }, [repository, refreshToken, userId, workspaceLocked]);
 
   const refreshPending = useCallback(async (uid: string) => {
     if (!uid) return;
@@ -63,12 +65,12 @@ export function CloudPanel({
 
   useEffect(() => {
     let active = true;
-    if (!userId) return () => { active = false; };
+    if (!userId || workspaceLocked) return () => { active = false; };
     void service.getPendingSyncSummary(userId).then((summary) => {
       if (active) setPending(summary);
-    });
+    }).catch(() => undefined);
     return () => { active = false; };
-  }, [service, refreshToken, message, userId]);
+  }, [service, refreshToken, message, userId, workspaceLocked]);
 
   async function applyConnectionState(conn: CloudConnectResult): Promise<boolean> {
     setUserId(conn.userId);

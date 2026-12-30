@@ -51,12 +51,12 @@ it('round trips programs and full snapshots, keeps a pre-import checkpoint, and 
   await training.replaceExerciseForDay(program.programId, date, id, {
     exerciseKey: 'romanian_deadlift', name: '羅馬尼亞硬舉', primaryMuscle: 'hamstrings',
   });
-  await training.editExercise(program.programId, date, id, {
-    actualGroups: [
-      { sets: 2, reps: 8, weightKg: 80 }, { sets: 1, reps: 6, weightKg: 85 },
-    ],
-    note: '最後一組 RPE 8.5',
-  });
+  await training.updateExerciseSets(program.programId, date, id, [
+    { weightKg: 80, reps: 8, completed: false },
+    { weightKg: 80, reps: 8, completed: false },
+    { weightKg: 85, reps: 6, completed: false },
+  ]);
+  await training.updateExerciseNote(program.programId, date, id, '最後一組 RPE 8.5');
   const record = await training.setExerciseCompletion(program.programId, date, id, true);
   await sourceRepo.setSyncStatusIfRevision(program.programId, date, record.localRevision, 'synced');
   await sourceDb.put('settings', { key: 'spreadsheetId', value: 'private-sheet-marker' });

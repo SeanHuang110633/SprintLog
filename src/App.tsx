@@ -7,12 +7,17 @@ import { DailyPanel } from './features/training/DailyPanel';
 import { WeeklyProgressPanel } from './features/training/WeeklyProgressPanel';
 import { toTaipeiDateOnly } from './domain/dateOnly';
 import { BackupPanel } from './features/backup/BackupPanel';
+import type { CloudApi } from './features/cloud/api';
 import { CloudPanel } from './features/cloud/CloudPanel';
 import { ExerciseLibraryPanel } from './features/exercises/ExerciseLibraryPanel';
 import { GoogleConnectionPanel } from './features/sync/GoogleConnectionPanel';
 
-export function App() {
-  const workspace = useWorkspace();
+type AppProps = Readonly<{
+  cloudApi?: CloudApi;
+}>;
+
+export function App({ cloudApi }: AppProps = {}) {
+  const workspace = useWorkspace(cloudApi);
   const [unsavedDailyEdit, setUnsavedDailyEdit] = useState(false);
   const [selectedDate, setSelectedDate] = useState(() => toTaipeiDateOnly(new Date()));
   const [progressRefresh, setProgressRefresh] = useState(0);
@@ -33,18 +38,42 @@ export function App() {
 
       <main className="main-content">
         {workspace.error && <p role="alert" className="error-box">{workspace.error}</p>}
-        {!workspace.services && !workspace.error && <p role="status">正在載入本機資料…</p>}
+        {!workspace.services && !workspace.error && (
+          <p role="status">
+            {workspace.authStatus === 'checking' ? '正在確認雲端帳戶身分與本機資料…' : '正在載入本機資料…'}
+          </p>
+        )}
         {workspace.services && <>
+          {workspace.authMessage && !workspace.workspaceLocked && (
+            <p role="status" className="notice">{workspace.authMessage}</p>
+          )}
           {workspace.workspaceLocked ? (
             <section className="panel" role="alert" aria-labelledby="workspace-lock-heading">
-              <h2 id="workspace-lock-heading">本機訓練工作區已鎖定</h2>
+              <h2 id="workspace-lock-heading">
+                {workspace.authStatus === 'auth_required'
+                  ? '需要重新登入 Cloudflare Access'
+                  : workspace.authStatus === 'verify_failed'
+                    ? '雲端身分驗證暫時失敗'
+                    : '本機訓練工作區已鎖定'}
+              </h2>
               <p className="card-copy">
-                目前登入帳戶（<strong>{workspace.activeUserId}</strong>）與此裝置本機訓練資料擁有者（<strong>{workspace.localOwnerUserId}</strong>）不一致。
-                為保護原帳戶的私人課表、每日紀錄與本機備份快照，已暫停讀取、修改、匯出與還原原帳戶資料。
+                {workspace.authMessage ?? (
+                  <>
+                    目前登入帳戶（<strong>{workspace.activeUserId}</strong>）與此裝置本機訓練資料擁有者（<strong>{workspace.localOwnerUserId}</strong>）不一致。
+                    為保護原帳戶的私人課表、每日紀錄與本機備份快照，已暫停讀取、修改、匯出與還原原帳戶資料。
+                  </>
+                )}
               </p>
-              <p className="muted">
-                請切回原帳戶 <strong>{workspace.localOwnerUserId}</strong> 後，於下方「私人雲端同步」點選「檢查雲端連接」即可恢復存取；原帳戶離線時仍可正常使用自己的本機資料。
-              </p>
+              <div className="button-row">
+                <button type="button" onClick={() => { void workspace.recheckIdentity(); }}>
+                  重新確認身分
+                </button>
+              </div>
+              {workspace.localOwnerUserId && (
+                <p className="muted" style={{ marginTop: 10 }}>
+                  原帳戶（<strong>{workspace.localOwnerUserId}</strong>）於真正離線狀態或重新驗證登入後仍可正常存取本機資料。
+                </p>
+              )}
             </section>
           ) : (
             <>
@@ -121,9 +150,11 @@ export function App() {
             <h2 id="data-sync-heading">備份與雲端同步</h2>
             <div className="data-sync-sections">
               <CloudPanel embedded repository={workspace.services.repository} backup={workspace.services.backup}
+                api={workspace.cloudApi}
+                workspaceLocked={workspace.workspaceLocked}
                 refreshToken={progressRefresh + importRevision}
                 onAccountChanged={async () => {
-                  await workspace.refresh();
+                  await workspace.recheckIdentity();
                   setProgressRefresh((current) => current + 1);
                 }}
                 onRestored={async () => {

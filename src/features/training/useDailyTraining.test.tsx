@@ -34,7 +34,7 @@ it('exposes save failure and retry input without reporting an unsaved record', a
   const { result } = renderHook(() => useDailyTraining(service, 'plan', date));
   await waitFor(() => expect(result.current.view?.exercises).toHaveLength(1));
   const instanceId = result.current.view!.exercises[0].instanceId;
-  const input = { actualGroups: [{ sets: 3, reps: 6, weightKg: 90 }] };
+  const input = { note: '重試備註測試' };
   await act(async () => {
     await expect(result.current.saveEdit(instanceId, input)).rejects.toThrow('磁碟保存失敗');
   });

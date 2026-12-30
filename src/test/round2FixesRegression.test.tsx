@@ -657,9 +657,15 @@ describe('Round 2 Final Adjustments: strict daily edit isolation & local workspa
       primaryMuscle: 'back',
     } as unknown as Parameters<typeof dev.training.editExercise>[3])).toThrow();
 
-    // Valid general edit updates ONLY sets & note while keeping exerciseKey/name/primaryMuscle intact
+    // Actual-sets exercises also reject actualGroups replacement via general edit (P1 Round 3)
+    await expect(
+      dev.training.editExercise(gppProgram.programId, '2026-12-01', benchId, {
+        actualGroups: [{ sets: 3, reps: 6, weightKg: 75 }],
+      }),
+    ).rejects.toThrow(/一般編輯僅允許修改備註/);
+
+    // Valid general edit updates ONLY note while keeping exerciseKey/name/primaryMuscle & actualSets intact
     const saved = await dev.training.editExercise(gppProgram.programId, '2026-12-01', benchId, {
-      actualGroups: [{ sets: 3, reps: 6, weightKg: 75 }],
       note: '保持節奏',
     });
     expect(saved.exercises[0]).toMatchObject({
@@ -669,16 +675,17 @@ describe('Round 2 Final Adjustments: strict daily edit isolation & local workspa
       note: '保持節奏',
     });
 
-    // UI general edit form exposes ONLY sets/reps/weight/note + replace/reassign buttons (NO name/muscle inputs!)
+    // UI general edit form exposes ONLY note + replace/reassign buttons (NO name/muscle/group inputs!)
     render(
       <DailyPanel program={gppProgram} selectedDate="2026-12-01" service={dev.training} onUnsavedChange={() => undefined} />,
     );
-    await waitFor(() => expect(screen.getByRole('button', { name: '編輯 槓鈴臥推' })).toBeInTheDocument());
-    fireEvent.click(screen.getByRole('button', { name: '編輯 槓鈴臥推' }));
-    const form = screen.getByRole('form', { name: '編輯 槓鈴臥推' });
+    await waitFor(() => expect(screen.getByRole('button', { name: '編輯備註 槓鈴臥推' })).toBeInTheDocument());
+    fireEvent.click(screen.getByRole('button', { name: '編輯備註 槓鈴臥推' }));
+    const form = screen.getByRole('form', { name: '編輯備註 槓鈴臥推' });
     expect(form.querySelector('select')).toBeNull();
     expect(screen.queryByLabelText('動作名稱')).not.toBeInTheDocument();
     expect(screen.queryByLabelText('主要肌群')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('組數')).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: '重新指定動作' })).toBeInTheDocument();
   });
 

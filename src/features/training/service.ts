@@ -31,9 +31,18 @@ const actualSetInputSchema = z.object({
   completedAt: z.string().optional(),
 });
 
-/** General daily edit: strictly allows ONLY actualGroups and note (cannot alter exerciseKey/name/primaryMuscle). */
+const noteOnlySchema = z.strictObject({
+  note: z.string().trim().max(500, '備註不可超過 500 字').optional(),
+});
+
+/**
+ * General daily edit schema:
+ * - For modern `actualSets` exercises: strictly note-only (passing `actualGroups` is rejected by service).
+ * - For legacy `actualGroups`-only exercises: allows updating `actualGroups` and `note`.
+ * Never allows altering `exerciseKey`, `name`, or `primaryMuscle`.
+ */
 const exerciseEditSchema = z.strictObject({
-  actualGroups: z.array(setGroupSchema),
+  actualGroups: z.array(setGroupSchema).optional(),
   note: z.string().trim().max(500, '備註不可超過 500 字').optional(),
 });
 
@@ -45,7 +54,7 @@ const customExerciseInputSchema = z.strictObject({
 });
 
 export type ExerciseEdit = Readonly<{
-  actualGroups: readonly SetGroup[];
+  actualGroups?: readonly SetGroup[];
   note?: string;
 }>;
 
@@ -226,23 +235,53 @@ export class TrainingService {
     ));
   }
 
-  /** General daily exercise edit: strictly updates only actualGroups & note; preserves exerciseKey, name, and primaryMuscle. */
+  /**
+   * Update ONLY the exercise's note without touching actualSets, setIds, completion states,
+   * completedAt, or any per-set metadata (P1).
+   */
+  updateExerciseNote(programId: string, date: DateOnly, instanceId: string, note?: string) {
+    const parsed = noteOnlySchema.parse({ note });
+    return this.repository.updateDailyRecord(programId, date, (exercises) => editExercise(
+      exercises,
+      instanceId,
+      (exercise) => {
+        const next: DailyExerciseRecord = { ...exercise };
+        delete (next as { note?: string }).note;
+        if (parsed.note) {
+          return { ...next, note: parsed.note };
+        }
+        return next;
+      },
+    ));
+  }
+
+  /**
+   * General daily exercise edit:
+   * - For modern `actualSets` exercises: strictly note-only; refuses `actualGroups` replacement so
+   *   completed sets, setIds, completedAt, and per-set fields can NEVER be wiped out (P1).
+   * - For legacy `actualGroups`-only exercises: preserves backward-compatible group + note editing.
+   */
   editExercise(programId: string, date: DateOnly, instanceId: string, input: ExerciseEdit) {
     const { note, actualGroups } = exerciseEditSchema.parse(input);
     return this.repository.updateDailyRecord(programId, date, (exercises) => editExercise(
       exercises,
       instanceId,
       (exercise) => {
-        const rest = { ...exercise };
-        delete rest.note;
-        const nextCompleted = actualGroups.length === 0 ? false : exercise.completed;
-        const nextActualSets = exercise.actualSets !== undefined
-          ? expandGroupsToActualSets(actualGroups, nextCompleted)
-          : undefined;
+        if (exercise.actualSets !== undefined) {
+          if (actualGroups !== undefined) {
+            throw new Error('逐組紀錄動作請直接於逐組介面調整重量、次數與組數，一般編輯僅允許修改備註');
+          }
+          const next: DailyExerciseRecord = { ...exercise };
+          delete (next as { note?: string }).note;
+          return note ? { ...next, note } : next;
+        }
+        const nextGroups = actualGroups ?? exercise.actualGroups;
+        const rest: DailyExerciseRecord = { ...exercise };
+        delete (rest as { note?: string }).note;
+        const nextCompleted = nextGroups.length === 0 ? false : exercise.completed;
         return {
           ...rest,
-          actualGroups,
-          ...(nextActualSets !== undefined ? { actualSets: nextActualSets } : {}),
+          actualGroups: nextGroups,
           completed: nextCompleted,
           ...(note ? { note } : {}),
         };
