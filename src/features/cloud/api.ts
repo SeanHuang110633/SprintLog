@@ -1,4 +1,4 @@
-import type { DailyRecord, Program } from '../../domain/types';
+import type { DailyRecord, ExerciseDefinition, ExerciseKeyMapping, Program } from '../../domain/types';
 import type { CloudItem, CloudSnapshot } from './protocol';
 
 export class CloudApiError extends Error {
@@ -45,6 +45,20 @@ export class CloudApi {
     return request(`/api/records/${encodeURIComponent(record.programId)}/${encodeURIComponent(record.date)}`, {
       method: 'PUT', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ expectedRevision, data: record }),
+    });
+  }
+
+  putExercise(exercise: ExerciseDefinition, expectedRevision: number | null): Promise<CloudItem<ExerciseDefinition>> {
+    return request(`/api/exercises/${encodeURIComponent(exercise.exerciseKey)}`, {
+      method: 'PUT', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ expectedRevision, data: exercise }),
+    });
+  }
+
+  putMapping(mapping: ExerciseKeyMapping, expectedRevision: number | null): Promise<CloudItem<ExerciseKeyMapping>> {
+    return request(`/api/mappings/${encodeURIComponent(mapping.sourceKey)}`, {
+      method: 'PUT', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ expectedRevision, data: mapping }),
     });
   }
 }

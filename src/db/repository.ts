@@ -1,6 +1,13 @@
 import type { IDBPDatabase } from 'idb';
+import { BUILTIN_EXERCISE_MAP } from '../data/builtinExercises';
 import { isDateWithinRange, isValidDateOnly } from '../domain/dateOnly';
 import { projectPlannedExercises } from '../domain/dailyRecords';
+import {
+  generateCustomExerciseKey,
+  isBuiltinExerciseKey,
+  isValidExerciseKeyFormat,
+  mergeExerciseLibrary,
+} from '../domain/exercises';
 import { compareProgramContent, programContentSignature, withProgramMetadata } from '../domain/programs';
 import {
   doesSessionSnapshotMatchCurrentPrescription,
@@ -12,18 +19,29 @@ import {
   stableSourceActualId,
 } from '../domain/running';
 import { validateProgram } from '../domain/schemas';
-import { getCycleId, getTrainingType, isRunningProgram } from '../domain/types';
+import { getCycleId, getTrainingType, isRunningProgram, isStrengthProgram } from '../domain/types';
 import type {
   DailyExerciseRecord,
   DailyRecord,
   DateOnly,
+  ExerciseDefinition,
+  ExerciseKeyMapping,
+  MuscleGroup,
   Program,
   RunningPlannedSession,
   RunningProgram,
   RunningSessionRecord,
   SyncStatus,
 } from '../domain/types';
-import type { CloudVersion, SprintLogDb, StoredProgram, SyncBaseline } from './schema';
+import {
+  DEFAULT_LOCAL_USER_ID,
+  type CloudVersion,
+  type SprintLogDb,
+  type StoredExerciseDefinition,
+  type StoredExerciseMapping,
+  type StoredProgram,
+  type SyncBaseline,
+} from './schema';
 
 export type DailyView = Readonly<{
   programId: string;
@@ -51,12 +69,39 @@ export type CycleSummary = Readonly<{
 
 export type ImportResult = 'new' | 'duplicate' | 'conflict';
 
+export type ExerciseImportBatch = Readonly<{
+  userId?: string;
+  newExercises: readonly ExerciseDefinition[];
+  reactivatedKeys: readonly string[];
+  newMappings: readonly ExerciseKeyMapping[];
+}>;
+
+export type CreateExerciseInput = Readonly<{
+  exerciseKey?: string;
+  name: string;
+  englishName?: string;
+  primaryMuscle: MuscleGroup;
+  secondaryMuscles?: readonly MuscleGroup[];
+  equipment?: string;
+  aliases?: readonly string[];
+}>;
+
+export type UpdateExercisePatch = Readonly<{
+  name?: string;
+  englishName?: string;
+  primaryMuscle?: MuscleGroup;
+  secondaryMuscles?: readonly MuscleGroup[];
+  equipment?: string;
+  aliases?: readonly string[];
+}>;
+
 export type ProgramApplyOptions = Readonly<{
   cycleId?: string;
   importSourceActuals?: boolean;
   allowPlanUpdate?: boolean;
   resolveActualConflict?: 'keep_existing' | 'overwrite';
   overwriteActualSessionIds?: readonly string[];
+  exerciseResolution?: ExerciseImportBatch;
   now?: Date;
 }>;
 
@@ -190,14 +235,14 @@ export class TrainingRepository {
       ? { ...baseProgram, cycleId: targetCycleId }
       : baseProgram;
 
-    // P1: Shared merge + full re-validation for running program updates (never mutates/truncates dates or drops sessions)
+    // Phase 0 + P1: Shared merge + full re-validation (blocks out-of-range shortened cycles AND cross-date moves of sessions with actuals)
     const retainedSessionIds: string[] = [];
+    let movedEmptyDrafts: readonly Readonly<{ sessionId: string; oldDate: DateOnly }>[] = [];
     let mergedProgram: Program = incomingProgram;
 
     if (isRunningProgram(incomingProgram) && previousEntry && isRunningProgram(previousEntry.program)) {
       const existingProgramRecords = await this.db.getAllFromIndex('dailyRecords', 'by-program', incomingProgram.programId);
-      const existingRecordDates = existingProgramRecords.map((rec) => rec.date);
-      const mergeResult = mergeAndValidateRunningProgram(previousEntry.program, incomingProgram, existingRecordDates);
+      const mergeResult = mergeAndValidateRunningProgram(previousEntry.program, incomingProgram, existingProgramRecords);
       if (!mergeResult.success) {
         const detail = mergeResult.errors.map((e) => `${e.path}：${e.reason}`).join('；');
         throw new Error(`合併課表驗證失敗：${detail || '週期日期與既有課次或紀錄不相容'}`);
@@ -205,6 +250,7 @@ export class TrainingRepository {
       mergedProgram = mergeResult.merged;
       incomingProgram = mergeResult.normalizedIncoming;
       retainedSessionIds.push(...mergeResult.retainedSessions.map((session) => session.sessionId));
+      movedEmptyDrafts = mergeResult.movedEmptyDrafts;
     }
 
     const comparison = compareProgramContent(previousEntry?.program, mergedProgram);
@@ -275,9 +321,17 @@ export class TrainingRepository {
     }
 
     const actualsNeedWrite = actualActions.some((a) => a.kind === 'insert' || a.kind === 'overwrite');
+    const exerciseBatch = options.exerciseResolution;
+    const exerciseChangesNeedWrite = Boolean(
+      exerciseBatch && (
+        exerciseBatch.newExercises.length > 0
+        || exerciseBatch.reactivatedKeys.length > 0
+        || exerciseBatch.newMappings.length > 0
+      ),
+    );
 
-    // Pure idempotent re-import: neither plan nor any actual needs writing -> zero writes, zero snapshot, zero dirty mark!
-    if (!planNeedsWrite && !actualsNeedWrite && previousEntry) {
+    // Pure idempotent re-import: neither plan, actuals, nor exercise library needs writing -> zero writes!
+    if (!planNeedsWrite && !actualsNeedWrite && !exerciseChangesNeedWrite && previousEntry) {
       return {
         status: 'duplicate',
         program: previousEntry.program,
@@ -288,29 +342,8 @@ export class TrainingRepository {
       };
     }
 
-    // Create durable pre-import checkpoint snapshot BEFORE any plan or actual overwrite writes
-    const checkpointId = crypto.randomUUID();
-    const [allPrograms, allRecords, activeSetting, activeCycleSetting] = await Promise.all([
-      this.db.getAll('programs'),
-      this.db.getAll('dailyRecords'),
-      this.db.get('settings', 'activeProgramId'),
-      this.db.get('settings', 'activeCycleId'),
-    ]);
-    const checkpointPayload = {
-      schemaVersion: 1,
-      exportedAt: now.toISOString(),
-      activeProgramId: activeSetting?.key === 'activeProgramId' ? activeSetting.value : null,
-      ...(activeCycleSetting?.key === 'activeCycleId' ? { activeCycleId: activeCycleSetting.value } : {}),
-      programs: allPrograms.map((entry) => entry.program),
-      dailyRecords: allRecords,
-    };
-    const cpTx = this.db.transaction('backupSnapshots', 'readwrite');
-    await cpTx.store.put({
-      backupId: checkpointId,
-      createdAt: now.toISOString(),
-      json: JSON.stringify(checkpointPayload, null, 2),
-    });
-    await cpTx.done;
+    // Create durable pre-import checkpoint snapshot BEFORE any plan, exercise, or actual writes
+    const checkpointId = await this.createBackupCheckpoint(now);
 
     const nextPlanRevision = comparison === 'conflict'
       ? ((previousEntry?.program.planRevision ?? 1) + 1)
@@ -326,13 +359,92 @@ export class TrainingRepository {
       finalProgram = { ...mergedProgram, planRevision: nextPlanRevision };
     }
 
-    const transaction = this.db.transaction(['programs', 'dailyRecords', 'settings'], 'readwrite');
+    const transaction = this.db.transaction(
+      ['programs', 'dailyRecords', 'settings', 'exerciseLibrary', 'exerciseMappings'],
+      'readwrite',
+    );
     let importedActuals = 0;
     let overwrittenActuals = 0;
     try {
       const programStore = transaction.objectStore('programs');
       const recordStore = transaction.objectStore('dailyRecords');
       const settingsStore = transaction.objectStore('settings');
+      const exerciseStore = transaction.objectStore('exerciseLibrary');
+      const mappingStore = transaction.objectStore('exerciseMappings');
+
+      if (exerciseBatch && exerciseChangesNeedWrite) {
+        const activeUserSetting = await settingsStore.get('activeUserId');
+        const userId = exerciseBatch.userId
+          ?? (activeUserSetting?.key === 'activeUserId' ? activeUserSetting.value : DEFAULT_LOCAL_USER_ID);
+        const nowIso = now.toISOString();
+
+        for (const def of exerciseBatch.newExercises) {
+          if (BUILTIN_EXERCISE_MAP.has(def.exerciseKey)) continue;
+          const existingEx = await exerciseStore.get([userId, def.exerciseKey]);
+          if (existingEx) continue;
+          const definition: ExerciseDefinition = {
+            ...def,
+            isCustom: true,
+            isActive: true,
+            createdAt: def.createdAt || nowIso,
+            updatedAt: nowIso,
+            revision: def.revision ?? 1,
+          };
+          const storedDef: StoredExerciseDefinition = {
+            userId,
+            exerciseKey: definition.exerciseKey,
+            definition,
+            syncStatus: 'dirty',
+          };
+          await exerciseStore.put(storedDef);
+        }
+
+        for (const key of exerciseBatch.reactivatedKeys) {
+          const existingEx = await exerciseStore.get([userId, key]);
+          const builtinBase = BUILTIN_EXERCISE_MAP.get(key);
+          const base = existingEx?.definition ?? builtinBase;
+          if (!base) continue;
+          const definition: ExerciseDefinition = {
+            ...base,
+            isActive: true,
+            updatedAt: nowIso,
+            revision: (existingEx?.definition.revision ?? base.revision ?? 0) + 1,
+          };
+          const reactivated: StoredExerciseDefinition = {
+            userId,
+            exerciseKey: definition.exerciseKey,
+            definition,
+            syncStatus: 'dirty',
+          };
+          await exerciseStore.put(reactivated);
+        }
+
+        for (const mapping of exerciseBatch.newMappings) {
+          if (!mapping.sourceKey.trim() || mapping.sourceKey === mapping.targetExerciseKey) continue;
+          // Guard: never redirect an already-used canonical key in builtin or user library
+          if (BUILTIN_EXERCISE_MAP.has(mapping.sourceKey)) {
+            throw new Error(`不可將內建正式動作識別碼「${mapping.sourceKey}」重新導向`);
+          }
+          const existingCanonical = await exerciseStore.get([userId, mapping.sourceKey]);
+          if (existingCanonical) {
+            throw new Error(`不可將既有正式動作識別碼「${mapping.sourceKey}」重新導向`);
+          }
+          const existingMap = await mappingStore.get([userId, mapping.sourceKey]);
+          const nextMapping: ExerciseKeyMapping = {
+            ...mapping,
+            createdAt: existingMap?.mapping.createdAt ?? mapping.createdAt ?? nowIso,
+            updatedAt: nowIso,
+            revision: (existingMap?.mapping.revision ?? 0) + 1,
+          };
+          const storedMap: StoredExerciseMapping = {
+            userId,
+            sourceKey: nextMapping.sourceKey,
+            mapping: nextMapping,
+            syncStatus: 'dirty',
+          };
+          await mappingStore.put(storedMap);
+        }
+      }
 
       if (planNeedsWrite) {
         const stored: StoredProgram = {
@@ -343,6 +455,28 @@ export class TrainingRepository {
           metadataSyncStatus: 'dirty',
         };
         await programStore.put(stored);
+
+        // Clean up any moved empty drafts from their old dates (sessions with no actual content)
+        for (const moved of movedEmptyDrafts) {
+          const oldRec = await recordStore.get([finalProgram.programId, moved.oldDate]);
+          if (!oldRec?.runningSessions?.length) continue;
+          const remaining = oldRec.runningSessions.filter(
+            (item) => !(item.sessionId === moved.sessionId && !hasRunningSessionActualContent(item)),
+          );
+          if (remaining.length !== oldRec.runningSessions.length) {
+            if (remaining.length === 0) {
+              await recordStore.delete([finalProgram.programId, moved.oldDate]);
+            } else {
+              await recordStore.put({
+                ...oldRec,
+                runningSessions: remaining,
+                updatedAt: now.toISOString(),
+                localRevision: oldRec.localRevision + 1,
+                syncStatus: 'dirty',
+              });
+            }
+          }
+        }
 
         // P2: Historical Plan Snapshot freeze & lifecycle update rules:
         // - Empty draft (no actual content): safely refresh full snapshot atomically to latest Current Plan.
@@ -771,9 +905,14 @@ export class TrainingRepository {
       const previous = await store.get([programId, date]);
       const source = previous?.exercises ?? projectPlannedExercises(program, date);
       const exercises = structuredClone(mutate(structuredClone(source)));
+      const hasV2Features = exercises.some(
+        (ex) => ex.actualSets !== undefined || ex.plannedSnapshot !== undefined || ex.replacedFromInstanceId !== undefined,
+      );
+      const formatVersion = Math.max(previous?.formatVersion ?? 1, hasV2Features ? 2 : 1);
       const record: DailyRecord = {
         programId,
         date,
+        ...(formatVersion >= 2 ? { formatVersion } : {}),
         exercises,
         updatedAt: now.toISOString(),
         localRevision: (previous?.localRevision ?? 0) + 1,
@@ -851,6 +990,347 @@ export class TrainingRepository {
       await transaction.done.catch(() => undefined);
       throw error;
     }
+  }
+
+  async getActiveUserId(): Promise<string> {
+    const setting = await this.db.get('settings', 'activeUserId');
+    return setting?.key === 'activeUserId' && setting.value.trim()
+      ? setting.value
+      : DEFAULT_LOCAL_USER_ID;
+  }
+
+  async setActiveUserId(userId: string): Promise<void> {
+    const trimmed = userId.trim();
+    if (!trimmed) throw new Error('使用者識別碼不可空白');
+    await this.db.put('settings', { key: 'activeUserId', value: trimmed });
+  }
+
+  async createBackupCheckpoint(now = new Date()): Promise<string> {
+    const checkpointId = crypto.randomUUID();
+    const userId = await this.getActiveUserId();
+    const [allPrograms, allRecords, activeSetting, activeCycleSetting, userExercises, userMappings] = await Promise.all([
+      this.db.getAll('programs'),
+      this.db.getAll('dailyRecords'),
+      this.db.get('settings', 'activeProgramId'),
+      this.db.get('settings', 'activeCycleId'),
+      this.db.getAllFromIndex('exerciseLibrary', 'by-user', userId),
+      this.db.getAllFromIndex('exerciseMappings', 'by-user', userId),
+    ]);
+    const cleanExercises = userExercises.map((entry) => entry.definition);
+    const cleanMappings = userMappings.map((entry) => entry.mapping);
+    const checkpointPayload = {
+      schemaVersion: 1,
+      formatVersions: { program: 1, backup: 2, dailyRecord: 2, exerciseLibrary: 1 },
+      exportedAt: now.toISOString(),
+      activeProgramId: activeSetting?.key === 'activeProgramId' ? activeSetting.value : null,
+      ...(activeCycleSetting?.key === 'activeCycleId' ? { activeCycleId: activeCycleSetting.value } : {}),
+      programs: allPrograms.map((entry) => entry.program),
+      dailyRecords: allRecords,
+      ...(cleanExercises.length > 0 ? { exercises: cleanExercises } : {}),
+      ...(cleanMappings.length > 0 ? { exerciseMappings: cleanMappings } : {}),
+    };
+    const cpTx = this.db.transaction('backupSnapshots', 'readwrite');
+    await cpTx.store.put({
+      backupId: checkpointId,
+      createdAt: now.toISOString(),
+      json: JSON.stringify(checkpointPayload, null, 2),
+    });
+    await cpTx.done;
+    return checkpointId;
+  }
+
+  async listUserExercises(userId?: string): Promise<readonly StoredExerciseDefinition[]> {
+    const uid = userId ?? await this.getActiveUserId();
+    return this.db.getAllFromIndex('exerciseLibrary', 'by-user', uid);
+  }
+
+  async listEffectiveExerciseLibrary(userId?: string): Promise<readonly ExerciseDefinition[]> {
+    const stored = await this.listUserExercises(userId);
+    return mergeExerciseLibrary(stored.map((entry) => entry.definition));
+  }
+
+  async createCustomExercise(
+    input: CreateExerciseInput,
+    userId?: string,
+    now = new Date(),
+  ): Promise<ExerciseDefinition> {
+    const uid = userId ?? await this.getActiveUserId();
+    const name = input.name.trim();
+    if (!name) throw new Error('動作名稱不可空白');
+    const nowIso = now.toISOString();
+    let exerciseKey = input.exerciseKey?.trim() || generateCustomExerciseKey();
+    if (!isValidExerciseKeyFormat(exerciseKey)) {
+      exerciseKey = generateCustomExerciseKey();
+    }
+    if (isBuiltinExerciseKey(exerciseKey)) {
+      throw new Error(`動作識別碼「${exerciseKey}」為內建動作保留`);
+    }
+    const existing = await this.db.get('exerciseLibrary', [uid, exerciseKey]);
+    if (existing) {
+      throw new Error(`動作識別碼「${exerciseKey}」已存在`);
+    }
+    const aliases = Array.from(new Set((input.aliases ?? []).map((a) => a.trim()).filter(Boolean)));
+    const secondaryMuscles = input.secondaryMuscles?.length
+      ? Array.from(new Set(input.secondaryMuscles.filter((m) => m !== input.primaryMuscle)))
+      : undefined;
+    const definition: ExerciseDefinition = {
+      exerciseKey,
+      name,
+      ...(input.englishName?.trim() ? { englishName: input.englishName.trim() } : {}),
+      primaryMuscle: input.primaryMuscle,
+      ...(secondaryMuscles?.length ? { secondaryMuscles } : {}),
+      ...(input.equipment?.trim() ? { equipment: input.equipment.trim() } : {}),
+      aliases,
+      isCustom: true,
+      isActive: true,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+      revision: 1,
+    };
+    const stored: StoredExerciseDefinition = {
+      userId: uid,
+      exerciseKey,
+      definition,
+      syncStatus: 'dirty',
+    };
+    await this.db.put('exerciseLibrary', stored);
+    return definition;
+  }
+
+  async updateExerciseDefinition(
+    exerciseKey: string,
+    patch: UpdateExercisePatch,
+    userId?: string,
+    now = new Date(),
+  ): Promise<ExerciseDefinition> {
+    const uid = userId ?? await this.getActiveUserId();
+    const existing = await this.db.get('exerciseLibrary', [uid, exerciseKey]);
+    const builtin = BUILTIN_EXERCISE_MAP.get(exerciseKey);
+    const base = existing?.definition ?? builtin;
+    if (!base) throw new Error(`找不到動作：${exerciseKey}`);
+
+    const nextName = patch.name !== undefined ? patch.name.trim() : base.name;
+    if (!nextName) throw new Error('動作名稱不可空白');
+    const nextPrimary = patch.primaryMuscle ?? base.primaryMuscle;
+    const nextEnglish = patch.englishName !== undefined
+      ? (patch.englishName.trim() || undefined)
+      : base.englishName;
+    const nextEquipment = patch.equipment !== undefined
+      ? (patch.equipment.trim() || undefined)
+      : base.equipment;
+    const nextSecondary = patch.secondaryMuscles !== undefined
+      ? Array.from(new Set(patch.secondaryMuscles.filter((m) => m !== nextPrimary)))
+      : base.secondaryMuscles;
+    const nextAliases = patch.aliases !== undefined
+      ? Array.from(new Set(patch.aliases.map((a) => a.trim()).filter(Boolean)))
+      : [...base.aliases];
+
+    const nowIso = now.toISOString();
+    const definition: ExerciseDefinition = {
+      exerciseKey: base.exerciseKey, // Immutable exerciseKey!
+      name: nextName,
+      ...(nextEnglish ? { englishName: nextEnglish } : {}),
+      primaryMuscle: nextPrimary,
+      ...(nextSecondary?.length ? { secondaryMuscles: nextSecondary } : {}),
+      ...(nextEquipment ? { equipment: nextEquipment } : {}),
+      aliases: nextAliases,
+      isCustom: base.isCustom,
+      isActive: base.isActive,
+      createdAt: existing?.definition.createdAt ?? base.createdAt ?? nowIso,
+      updatedAt: nowIso,
+      revision: (existing?.definition.revision ?? base.revision ?? 0) + 1,
+    };
+    const stored: StoredExerciseDefinition = {
+      userId: uid,
+      exerciseKey: definition.exerciseKey,
+      definition,
+      syncStatus: 'dirty',
+    };
+    await this.db.put('exerciseLibrary', stored);
+    return definition;
+  }
+
+  async setExerciseActive(
+    exerciseKey: string,
+    isActive: boolean,
+    userId?: string,
+    now = new Date(),
+  ): Promise<ExerciseDefinition> {
+    const uid = userId ?? await this.getActiveUserId();
+    const existing = await this.db.get('exerciseLibrary', [uid, exerciseKey]);
+    const builtin = BUILTIN_EXERCISE_MAP.get(exerciseKey);
+    const base = existing?.definition ?? builtin;
+    if (!base) throw new Error(`找不到動作：${exerciseKey}`);
+
+    const nowIso = now.toISOString();
+    const definition: ExerciseDefinition = {
+      ...base,
+      isActive,
+      createdAt: existing?.definition.createdAt ?? base.createdAt ?? nowIso,
+      updatedAt: nowIso,
+      revision: (existing?.definition.revision ?? base.revision ?? 0) + 1,
+    };
+    const stored: StoredExerciseDefinition = {
+      userId: uid,
+      exerciseKey: definition.exerciseKey,
+      definition,
+      syncStatus: 'dirty',
+    };
+    await this.db.put('exerciseLibrary', stored);
+    return definition;
+  }
+
+  async isExerciseUsedInHistory(exerciseKey: string): Promise<boolean> {
+    const [programs, records] = await Promise.all([
+      this.db.getAll('programs'),
+      this.db.getAll('dailyRecords'),
+    ]);
+    for (const stored of programs) {
+      if (!isStrengthProgram(stored.program)) continue;
+      for (const session of stored.program.sessions) {
+        if (session.exercises.some((ex) => ex.exerciseKey === exerciseKey)) return true;
+      }
+    }
+    for (const rec of records) {
+      if (rec.recordType === 'running') continue;
+      if (rec.exercises.some((ex) => ex.exerciseKey === exerciseKey || ex.plannedSnapshot?.exerciseKey === exerciseKey)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  async deleteCustomExerciseIfUnused(exerciseKey: string, userId?: string): Promise<void> {
+    const uid = userId ?? await this.getActiveUserId();
+    if (isBuiltinExerciseKey(exerciseKey)) {
+      throw new Error('內建動作不可刪除，請改用停用功能');
+    }
+    if (await this.isExerciseUsedInHistory(exerciseKey)) {
+      throw new Error('已有課表或歷史訓練紀錄引用此動作，只能停用，不可直接刪除');
+    }
+    await this.db.delete('exerciseLibrary', [uid, exerciseKey]);
+  }
+
+  async listExerciseMappings(userId?: string): Promise<readonly StoredExerciseMapping[]> {
+    const uid = userId ?? await this.getActiveUserId();
+    return this.db.getAllFromIndex('exerciseMappings', 'by-user', uid);
+  }
+
+  async upsertExerciseMapping(
+    input: Readonly<{ sourceKey: string; targetExerciseKey: string; sourceName?: string }>,
+    userId?: string,
+    now = new Date(),
+  ): Promise<ExerciseKeyMapping> {
+    const uid = userId ?? await this.getActiveUserId();
+    const sourceKey = input.sourceKey.trim();
+    const targetExerciseKey = input.targetExerciseKey.trim();
+    if (!sourceKey) throw new Error('來源動作識別碼不可空白');
+    if (sourceKey === targetExerciseKey) throw new Error('來源與目標動作識別碼不可相同');
+    if (isBuiltinExerciseKey(sourceKey) || await this.db.get('exerciseLibrary', [uid, sourceKey])) {
+      throw new Error(`不可將已使用的正式動作識別碼「${sourceKey}」重新導向至其他動作`);
+    }
+    const library = await this.listEffectiveExerciseLibrary(uid);
+    if (!library.some((item) => item.exerciseKey === targetExerciseKey)) {
+      throw new Error(`找不到目標動作：${targetExerciseKey}`);
+    }
+    const existing = await this.db.get('exerciseMappings', [uid, sourceKey]);
+    const nowIso = now.toISOString();
+    const mapping: ExerciseKeyMapping = {
+      sourceKey,
+      targetExerciseKey,
+      ...(input.sourceName?.trim() ? { sourceName: input.sourceName.trim() } : {}),
+      createdAt: existing?.mapping.createdAt ?? nowIso,
+      updatedAt: nowIso,
+      revision: (existing?.mapping.revision ?? 0) + 1,
+    };
+    const stored: StoredExerciseMapping = {
+      userId: uid,
+      sourceKey,
+      mapping,
+      syncStatus: 'dirty',
+    };
+    await this.db.put('exerciseMappings', stored);
+    return mapping;
+  }
+
+  async getRecentExerciseKeys(limit = 12): Promise<readonly string[]> {
+    const records = await this.db.getAll('dailyRecords');
+    const sorted = [...records]
+      .filter((rec) => rec.recordType !== 'running')
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+    const seen = new Set<string>();
+    const recent: string[] = [];
+    for (const rec of sorted) {
+      for (const ex of rec.exercises) {
+        if (ex.removedFromDay) continue;
+        if (!seen.has(ex.exerciseKey)) {
+          seen.add(ex.exerciseKey);
+          recent.push(ex.exerciseKey);
+          if (recent.length >= limit) return recent;
+        }
+      }
+    }
+    return recent;
+  }
+
+  async confirmCloudExercise(
+    userId: string,
+    snapshot: ExerciseDefinition,
+    revision: number,
+    fingerprint: string,
+    localUserId?: string,
+  ): Promise<boolean> {
+    const uid = localUserId ?? await this.getActiveUserId();
+    const transaction = this.db.transaction(['exerciseLibrary', 'cloudVersions'], 'readwrite');
+    const store = transaction.objectStore('exerciseLibrary');
+    const current = await store.get([uid, snapshot.exerciseKey]);
+    const unchanged = current && current.definition.updatedAt === snapshot.updatedAt && current.definition.name === snapshot.name;
+    if (current && unchanged) {
+      await store.put({ ...current, syncStatus: 'synced' });
+    }
+    await transaction.objectStore('cloudVersions').put({
+      userId, kind: 'exercise', programId: snapshot.exerciseKey, date: '', revision, fingerprint,
+    });
+    await transaction.done;
+    return Boolean(unchanged);
+  }
+
+  async confirmCloudMapping(
+    userId: string,
+    snapshot: ExerciseKeyMapping,
+    revision: number,
+    fingerprint: string,
+    localUserId?: string,
+  ): Promise<boolean> {
+    const uid = localUserId ?? await this.getActiveUserId();
+    const transaction = this.db.transaction(['exerciseMappings', 'cloudVersions'], 'readwrite');
+    const store = transaction.objectStore('exerciseMappings');
+    const current = await store.get([uid, snapshot.sourceKey]);
+    const unchanged = current && current.mapping.updatedAt === snapshot.updatedAt && current.mapping.targetExerciseKey === snapshot.targetExerciseKey;
+    if (current && unchanged) {
+      await store.put({ ...current, syncStatus: 'synced' });
+    }
+    await transaction.objectStore('cloudVersions').put({
+      userId, kind: 'mapping', programId: snapshot.sourceKey, date: '', revision, fingerprint,
+    });
+    await transaction.done;
+    return Boolean(unchanged);
+  }
+
+  async markExerciseDirty(exerciseKey: string, userId?: string): Promise<void> {
+    const uid = userId ?? await this.getActiveUserId();
+    const tx = this.db.transaction('exerciseLibrary', 'readwrite');
+    const current = await tx.store.get([uid, exerciseKey]);
+    if (current) await tx.store.put({ ...current, syncStatus: 'dirty' });
+    await tx.done;
+  }
+
+  async markMappingDirty(sourceKey: string, userId?: string): Promise<void> {
+    const uid = userId ?? await this.getActiveUserId();
+    const tx = this.db.transaction('exerciseMappings', 'readwrite');
+    const current = await tx.store.get([uid, sourceKey]);
+    if (current) await tx.store.put({ ...current, syncStatus: 'dirty' });
+    await tx.done;
   }
 
   private assertDate(date: DateOnly): void {

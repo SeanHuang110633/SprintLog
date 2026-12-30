@@ -59,6 +59,7 @@ function setup(fetchImpl?: FetchImplementation) {
   sqlite.exec('PRAGMA foreign_keys = ON');
   sqlite.exec(readFileSync('migrations/0001_initial.sql', 'utf8'));
   sqlite.exec(readFileSync('migrations/0002_running_support.sql', 'utf8'));
+  sqlite.exec(readFileSync('migrations/0003_exercise_library.sql', 'utf8'));
   const database = {
     prepare(sql: string) {
       const statement = sqlite.prepare(sql);
@@ -416,5 +417,98 @@ describe('Cloudflare Worker API with Access JWT and SQLite', () => {
     const v2Strength: Program = { ...program, cycleId: 'shared-cycle' };
     expect((await call('/api/programs/test-cycle', 'PUT', { expectedRevision: null, data: v2Strength })).status).toBe(200);
     expect((await call('/api/programs/test-cycle', 'PUT', { expectedRevision: 1, data: program })).status).toBe(409);
+  });
+
+  it('supports 0003 exercise library & mappings APIs with strict user isolation, canonical key protection, and v2 strength per-set downgrade blocking', async () => {
+    const { call } = setup();
+    const nowIso = '2026-12-30T00:00:00.000Z';
+    const customEx = {
+      exerciseKey: 'custom_machine_chest_press',
+      name: '機械臥推',
+      englishName: 'Machine Chest Press',
+      primaryMuscle: 'chest',
+      secondaryMuscles: ['triceps'],
+      equipment: 'machine',
+      aliases: ['機械胸推'],
+      isCustom: true,
+      isActive: true,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+      revision: 1,
+    };
+
+    // Create custom exercise for owner
+    const putEx1 = await call('/api/exercises/custom_machine_chest_press', 'PUT', {
+      expectedRevision: null,
+      data: customEx,
+    });
+    expect(putEx1.status).toBe(200);
+    expect((await putEx1.json()).revision).toBe(1);
+
+    // Optimistic locking conflict on stale revision
+    expect((await call('/api/exercises/custom_machine_chest_press', 'PUT', {
+      expectedRevision: 1,
+      data: { ...customEx, name: '機械胸推（更新）', updatedAt: '2026-12-30T01:00:00.000Z', revision: 2 },
+    })).status).toBe(200);
+    expect((await call('/api/exercises/custom_machine_chest_press', 'PUT', {
+      expectedRevision: 1,
+      data: { ...customEx, name: '過期裝置修改', updatedAt: '2026-12-30T02:00:00.000Z', revision: 2 },
+    })).status).toBe(409);
+
+    // Create valid source key mapping
+    const mapping = {
+      sourceKey: 'bb_squat',
+      targetExerciseKey: 'barbell_squat',
+      sourceName: 'Barbell Squat',
+      createdAt: nowIso,
+      updatedAt: nowIso,
+      revision: 1,
+    };
+    expect((await call('/api/mappings/bb_squat', 'PUT', { expectedRevision: null, data: mapping })).status).toBe(200);
+
+    // Canonical built-in or user exerciseKey CANNOT be redirected via mapping!
+    expect((await call('/api/mappings/barbell_squat', 'PUT', {
+      expectedRevision: null,
+      data: { ...mapping, sourceKey: 'barbell_squat', targetExerciseKey: 'hack_squat' },
+    })).status).toBe(409);
+    expect((await call('/api/mappings/custom_machine_chest_press', 'PUT', {
+      expectedRevision: null,
+      data: { ...mapping, sourceKey: 'custom_machine_chest_press', targetExerciseKey: 'barbell_bench_press' },
+    })).status).toBe(409);
+
+    // Strict user isolation: other user sees zero exercises and zero mappings
+    const ownerSnap = await (await call('/api/snapshot')).json();
+    expect(ownerSnap.exercises).toHaveLength(1);
+    expect(ownerSnap.mappings).toHaveLength(1);
+    const otherSnap = await (await call('/api/snapshot', 'GET', undefined, 'other@example.com')).json();
+    expect(otherSnap.exercises).toEqual([]);
+    expect(otherSnap.mappings).toEqual([]);
+
+    // v2 strength per-set record cannot be overwritten by a legacy v1 client (without actualSets/formatVersion 2)
+    expect((await call('/api/programs/test-cycle', 'PUT', { expectedRevision: null, data: program })).status).toBe(200);
+    const v2Record: DailyRecord = {
+      ...record,
+      formatVersion: 2,
+      updatedAt: '2026-10-25T13:00:00.000Z',
+    };
+    expect((await call('/api/records/test-cycle/2026-10-25', 'PUT', { expectedRevision: null, data: v2Record })).status).toBe(200);
+
+    const legacyV1ClientRecord: DailyRecord = {
+      programId: program.programId,
+      date: '2026-10-25',
+      exercises: [{
+        instanceId: record.exercises[0].instanceId,
+        source: 'planned',
+        exerciseKey: 'squat',
+        name: '深蹲',
+        primaryMuscle: 'quads',
+        actualGroups: [{ sets: 2, reps: 8, weightKg: 60 }],
+        completed: true,
+      }],
+      updatedAt: '2026-10-25T14:00:00.000Z',
+      localRevision: 2,
+      syncStatus: 'dirty',
+    };
+    expect((await call('/api/records/test-cycle/2026-10-25', 'PUT', { expectedRevision: 1, data: legacyV1ClientRecord })).status).toBe(409);
   });
 });

@@ -219,6 +219,53 @@ export function getCycleId(program: Program): string {
   return program.cycleId?.trim() ? program.cycleId : program.programId;
 }
 
+export type ExerciseDefinition = Readonly<{
+  exerciseKey: string;
+  name: string;
+  englishName?: string;
+  primaryMuscle: MuscleGroup;
+  secondaryMuscles?: readonly MuscleGroup[];
+  equipment?: string;
+  aliases: readonly string[];
+  isCustom: boolean;
+  isActive: boolean;
+  createdAt: string;
+  updatedAt: string;
+  revision: number;
+  userId?: string;
+}>;
+
+export type ExerciseKeyMapping = Readonly<{
+  sourceKey: string;
+  targetExerciseKey: string;
+  sourceName?: string;
+  createdAt: string;
+  updatedAt: string;
+  revision: number;
+  userId?: string;
+}>;
+
+export type PlannedExerciseSnapshot = Readonly<{
+  exerciseKey: string;
+  name: string;
+  primaryMuscle: MuscleGroup;
+  plannedGroups: readonly SetGroup[];
+  note?: string;
+}>;
+
+export type ActualSetRecord = Readonly<{
+  setId: string;
+  setIndex: number;
+  weightKg: number;
+  reps: number;
+  completed: boolean;
+  rpe?: number;
+  rir?: number;
+  restSec?: number;
+  note?: string;
+  completedAt?: string;
+}>;
+
 export type DailyExerciseRecord = Readonly<{
   instanceId: string;
   source: 'planned' | 'custom';
@@ -226,6 +273,10 @@ export type DailyExerciseRecord = Readonly<{
   name: string;
   primaryMuscle: MuscleGroup;
   actualGroups: readonly SetGroup[];
+  actualSets?: readonly ActualSetRecord[];
+  plannedSnapshot?: PlannedExerciseSnapshot;
+  replacedFromInstanceId?: string;
+  legacyGroupsOrderUnknown?: boolean;
   completed: boolean;
   removedFromDay?: boolean;
   note?: string;

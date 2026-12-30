@@ -8,6 +8,7 @@ import { WeeklyProgressPanel } from './features/training/WeeklyProgressPanel';
 import { toTaipeiDateOnly } from './domain/dateOnly';
 import { BackupPanel } from './features/backup/BackupPanel';
 import { CloudPanel } from './features/cloud/CloudPanel';
+import { ExerciseLibraryPanel } from './features/exercises/ExerciseLibraryPanel';
 import { GoogleConnectionPanel } from './features/sync/GoogleConnectionPanel';
 
 export function App() {
@@ -41,6 +42,13 @@ export function App() {
             cycles={workspace.cycles}
             activeProgramId={workspace.activeProgramId}
             activeCycleId={workspace.activeCycleId}
+            exerciseLibrary={workspace.exerciseLibrary}
+            recentExerciseKeys={workspace.recentExerciseKeys}
+            onCreateCustomExercise={async (input) => {
+              const created = await workspace.services!.repository.createCustomExercise(input);
+              await workspace.refresh();
+              return created;
+            }}
             onChange={async () => {
               await workspace.refresh();
               setImportRevision((current) => current + 1);
@@ -71,10 +79,27 @@ export function App() {
             cyclePrograms={activeCyclePrograms}
             selectedDate={selectedDate}
             service={workspace.services.training}
+            exerciseLibrary={workspace.exerciseLibrary}
+            recentExerciseKeys={workspace.recentExerciseKeys}
+            onCreateCustomExercise={async (input) => {
+              const created = await workspace.services!.repository.createCustomExercise(input);
+              await workspace.refresh();
+              return created;
+            }}
             onUnsavedChange={setUnsavedDailyEdit}
             onDateChange={setSelectedDate}
-            onRecordSaved={() => setProgressRefresh((current) => current + 1)}
+            onRecordSaved={() => {
+              setProgressRefresh((current) => current + 1);
+              void workspace.refresh();
+            }}
           />}
+          <ExerciseLibraryPanel
+            repository={workspace.services.repository}
+            library={workspace.exerciseLibrary}
+            onChanged={async () => {
+              await workspace.refresh();
+            }}
+          />
           <section className="panel data-sync-panel" aria-labelledby="data-sync-heading">
             <h2 id="data-sync-heading">備份與雲端同步</h2>
             <div className="data-sync-sections">

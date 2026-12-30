@@ -1,15 +1,22 @@
 import type { IDBPDatabase } from 'idb';
+import { BUILTIN_EXERCISE_MAP } from '../../data/builtinExercises';
 import { compareProgramContent, programContentSignature } from '../../domain/programs';
 import { getCycleId, isRunningProgram } from '../../domain/types';
-import type { DailyRecord } from '../../domain/types';
-import type { SprintLogDb, StoredProgram } from '../../db/schema';
+import type { DailyRecord, ExerciseDefinition, ExerciseKeyMapping } from '../../domain/types';
+import {
+  DEFAULT_LOCAL_USER_ID,
+  type SprintLogDb,
+  type StoredExerciseDefinition,
+  type StoredExerciseMapping,
+  type StoredProgram,
+} from '../../db/schema';
 import { parseBackupJson } from './format';
 import type { BackupData, BackupParseResult } from './format';
 
 export type BackupItem = Readonly<{
   key: string;
   programId: string;
-  kind: 'program' | 'record';
+  kind: 'program' | 'record' | 'exercise' | 'mapping';
   label: string;
   status: 'new' | 'identical' | 'conflict';
   contentConflict?: boolean;
@@ -25,6 +32,36 @@ function recordKey(record: Pick<DailyRecord, 'programId' | 'date'>): string {
   return `record:${JSON.stringify([record.programId, record.date])}`;
 }
 
+function exerciseItemKey(exerciseKey: string): string {
+  return `exercise:${exerciseKey}`;
+}
+
+function mappingItemKey(sourceKey: string): string {
+  return `mapping:${sourceKey}`;
+}
+
+function exerciseSignature(def: ExerciseDefinition): string {
+  return JSON.stringify({
+    exerciseKey: def.exerciseKey,
+    name: def.name,
+    englishName: def.englishName ?? null,
+    primaryMuscle: def.primaryMuscle,
+    secondaryMuscles: def.secondaryMuscles ?? [],
+    equipment: def.equipment ?? null,
+    aliases: def.aliases,
+    isCustom: def.isCustom,
+    isActive: def.isActive,
+  });
+}
+
+function mappingSignature(mapping: ExerciseKeyMapping): string {
+  return JSON.stringify({
+    sourceKey: mapping.sourceKey,
+    targetExerciseKey: mapping.targetExerciseKey,
+    sourceName: mapping.sourceName ?? null,
+  });
+}
+
 function recordSignature(record: DailyRecord): string {
   if (record.recordType === 'running') {
     const rest: Record<string, unknown> = { ...record };
@@ -34,6 +71,7 @@ function recordSignature(record: DailyRecord): string {
   return JSON.stringify({
     programId: record.programId,
     date: record.date,
+    ...(record.formatVersion !== undefined ? { formatVersion: record.formatVersion } : {}),
     exercises: record.exercises.map((exercise) => ({
       instanceId: exercise.instanceId,
       source: exercise.source,
@@ -43,6 +81,10 @@ function recordSignature(record: DailyRecord): string {
       actualGroups: exercise.actualGroups.map((group) => ({
         sets: group.sets, reps: group.reps, weightKg: group.weightKg,
       })),
+      ...(exercise.actualSets !== undefined ? { actualSets: exercise.actualSets } : {}),
+      ...(exercise.plannedSnapshot !== undefined ? { plannedSnapshot: exercise.plannedSnapshot } : {}),
+      ...(exercise.replacedFromInstanceId !== undefined ? { replacedFromInstanceId: exercise.replacedFromInstanceId } : {}),
+      ...(exercise.legacyGroupsOrderUnknown !== undefined ? { legacyGroupsOrderUnknown: exercise.legacyGroupsOrderUnknown } : {}),
       completed: exercise.completed,
       removedFromDay: exercise.removedFromDay ?? false,
       ...(exercise.note !== undefined ? { note: exercise.note } : {}),
@@ -50,6 +92,16 @@ function recordSignature(record: DailyRecord): string {
     updatedAt: record.updatedAt,
     localRevision: record.localRevision,
   });
+}
+
+function compareExercise(existing: StoredExerciseDefinition | undefined, incoming: ExerciseDefinition): BackupItem['status'] {
+  if (!existing) return 'new';
+  return exerciseSignature(existing.definition) === exerciseSignature(incoming) ? 'identical' : 'conflict';
+}
+
+function compareMapping(existing: StoredExerciseMapping | undefined, incoming: ExerciseKeyMapping): BackupItem['status'] {
+  if (!existing) return 'new';
+  return mappingSignature(existing.mapping) === mappingSignature(incoming) ? 'identical' : 'conflict';
 }
 
 function compareRecord(existing: DailyRecord | undefined, incoming: DailyRecord): BackupItem['status'] {
@@ -72,32 +124,79 @@ function compareBackupProgram(existing: StoredProgram | undefined, incoming: Bac
 export class BackupService {
   constructor(private readonly db: IDBPDatabase<SprintLogDb>) {}
 
-  async exportData(): Promise<BackupData> {
-    const transaction = this.db.transaction(['programs', 'dailyRecords', 'settings'], 'readonly');
+  private async resolveActiveUserId(): Promise<string> {
+    const setting = await this.db.get('settings', 'activeUserId');
+    return setting?.key === 'activeUserId' && setting.value.trim()
+      ? setting.value
+      : DEFAULT_LOCAL_USER_ID;
+  }
+
+  async exportData(userId?: string): Promise<BackupData> {
+    const uid = userId ?? await this.resolveActiveUserId();
+    const transaction = this.db.transaction(
+      ['programs', 'dailyRecords', 'settings', 'exerciseLibrary', 'exerciseMappings'],
+      'readonly',
+    );
     const programs = await transaction.objectStore('programs').getAll();
     const dailyRecords = await transaction.objectStore('dailyRecords').getAll();
     const active = await transaction.objectStore('settings').get('activeProgramId');
     const activeCycle = await transaction.objectStore('settings').get('activeCycleId');
+    const userExercises = await transaction.objectStore('exerciseLibrary').index('by-user').getAll(uid);
+    const userMappings = await transaction.objectStore('exerciseMappings').index('by-user').getAll(uid);
     await transaction.done;
+    const cleanExercises: ExerciseDefinition[] = userExercises.map((entry) => entry.definition);
+    const cleanMappings: ExerciseKeyMapping[] = userMappings.map((entry) => entry.mapping);
     return {
       schemaVersion: 1,
+      formatVersions: { program: 1, backup: 2, dailyRecord: 2, exerciseLibrary: 1 },
       exportedAt: new Date().toISOString(),
       activeProgramId: active?.key === 'activeProgramId' ? active.value : null,
       ...(activeCycle?.key === 'activeCycleId' ? { activeCycleId: activeCycle.value } : {}),
       programs: programs.map((entry) => entry.program),
       dailyRecords,
+      ...(cleanExercises.length > 0 ? { exercises: cleanExercises } : {}),
+      ...(cleanMappings.length > 0 ? { exerciseMappings: cleanMappings } : {}),
     };
   }
 
-  async exportJson(): Promise<string> { return JSON.stringify(await this.exportData(), null, 2); }
+  async exportJson(userId?: string): Promise<string> { return JSON.stringify(await this.exportData(userId), null, 2); }
 
   parseJson(text: string): BackupParseResult { return parseBackupJson(text); }
 
-  async previewImport(text: string): Promise<BackupPreview | { errors: readonly { path: string; reason: string }[] }> {
+  async previewImport(text: string, userId?: string): Promise<BackupPreview | { errors: readonly { path: string; reason: string }[] }> {
     const parsed = parseBackupJson(text);
     if (!parsed.success) return { errors: parsed.errors };
-    const transaction = this.db.transaction(['programs', 'dailyRecords'], 'readonly');
+    const uid = userId ?? await this.resolveActiveUserId();
+    const transaction = this.db.transaction(
+      ['programs', 'dailyRecords', 'exerciseLibrary', 'exerciseMappings'],
+      'readonly',
+    );
     const items: BackupItem[] = [];
+    // Order: exercises -> mappings -> programs -> records (ensures references exist before dependent entities)
+    for (const def of parsed.data.exercises ?? []) {
+      const existing = await transaction.objectStore('exerciseLibrary').get([uid, def.exerciseKey]);
+      const status = compareExercise(existing, def);
+      items.push({
+        key: exerciseItemKey(def.exerciseKey),
+        programId: def.exerciseKey,
+        kind: 'exercise',
+        label: `動作：${def.name}（${def.exerciseKey}）`,
+        status,
+        localUnsynced: status === 'conflict' && existing !== undefined && existing.syncStatus !== 'synced',
+      });
+    }
+    for (const mapping of parsed.data.exerciseMappings ?? []) {
+      const existing = await transaction.objectStore('exerciseMappings').get([uid, mapping.sourceKey]);
+      const status = compareMapping(existing, mapping);
+      items.push({
+        key: mappingItemKey(mapping.sourceKey),
+        programId: mapping.sourceKey,
+        kind: 'mapping',
+        label: `動作對應：${mapping.sourceKey} → ${mapping.targetExerciseKey}`,
+        status,
+        localUnsynced: status === 'conflict' && existing !== undefined && existing.syncStatus !== 'synced',
+      });
+    }
     for (const program of parsed.data.programs) {
       const existing = await transaction.objectStore('programs').get(program.programId);
       const status = compareBackupProgram(existing, program);
@@ -145,11 +244,14 @@ export class BackupService {
   }
 
   /** A durable checkpoint is committed before any import writes begin. */
-  async applyImport(preview: BackupPreview, selectedKeys: readonly string[]): Promise<{
+  async applyImport(preview: BackupPreview, selectedKeys: readonly string[], userId?: string): Promise<{
     checkpointId: string;
     importedPrograms: number;
     importedRecords: number;
+    importedExercises: number;
+    importedMappings: number;
   }> {
+    const uid = userId ?? await this.resolveActiveUserId();
     const selected = new Set(selectedKeys);
     const replacedProgramIds = new Set(preview.items.filter((item) => item.kind === 'program' && item.contentConflict && selected.has(item.key))
       .map((item) => item.key.slice('program:'.length)));
@@ -160,17 +262,47 @@ export class BackupService {
     if (selectedKeys.some((key) => !preview.items.some((item) => item.key === key))) throw new Error('包含未知的匯入項目');
 
     const checkpointId = crypto.randomUUID();
-    const checkpointJson = await this.exportJson();
+    const checkpointJson = await this.exportJson(uid);
     const checkpoint = this.db.transaction('backupSnapshots', 'readwrite');
     await checkpoint.store.put({ backupId: checkpointId, createdAt: new Date().toISOString(), json: checkpointJson });
     await checkpoint.done;
 
-    const transaction = this.db.transaction(['programs', 'dailyRecords', 'settings'], 'readwrite');
+    const transaction = this.db.transaction(
+      ['programs', 'dailyRecords', 'settings', 'exerciseLibrary', 'exerciseMappings'],
+      'readwrite',
+    );
     let importedPrograms = 0;
     let importedRecords = 0;
+    let importedExercises = 0;
+    let importedMappings = 0;
     try {
       const programs = transaction.objectStore('programs');
       const records = transaction.objectStore('dailyRecords');
+      const exerciseStore = transaction.objectStore('exerciseLibrary');
+      const mappingStore = transaction.objectStore('exerciseMappings');
+
+      // 1. Exercises first
+      for (const item of candidates.filter((entry) => entry.kind === 'exercise')) {
+        const incoming = (preview.data.exercises ?? []).find((def) => exerciseItemKey(def.exerciseKey) === item.key)!;
+        const existing = await exerciseStore.get([uid, incoming.exerciseKey]);
+        if (compareExercise(existing, incoming) !== item.status) throw new Error('本機動作資料已變更，請重新預覽備份');
+        await exerciseStore.put({ userId: uid, exerciseKey: incoming.exerciseKey, definition: incoming, syncStatus: 'dirty' });
+        importedExercises += 1;
+      }
+
+      // 2. Mappings second
+      for (const item of candidates.filter((entry) => entry.kind === 'mapping')) {
+        const incoming = (preview.data.exerciseMappings ?? []).find((m) => mappingItemKey(m.sourceKey) === item.key)!;
+        const existing = await mappingStore.get([uid, incoming.sourceKey]);
+        if (compareMapping(existing, incoming) !== item.status) throw new Error('本機對應關係已變更，請重新預覽備份');
+        if (BUILTIN_EXERCISE_MAP.has(incoming.sourceKey) || await exerciseStore.get([uid, incoming.sourceKey])) {
+          throw new Error(`不可匯入覆蓋正式動作 Key 的對應關係：${incoming.sourceKey}`);
+        }
+        await mappingStore.put({ userId: uid, sourceKey: incoming.sourceKey, mapping: incoming, syncStatus: 'dirty' });
+        importedMappings += 1;
+      }
+
+      // 3. Programs third
       for (const item of candidates.filter((entry) => entry.kind === 'program')) {
         const incoming = preview.data.programs.find((program) => `program:${program.programId}` === item.key)!;
         const existing = await programs.get(incoming.programId);
@@ -191,6 +323,8 @@ export class BackupService {
         await programs.put(stored);
         importedPrograms += 1;
       }
+
+      // 4. Records fourth
       for (const item of candidates.filter((entry) => entry.kind === 'record')) {
         const incoming = preview.data.dailyRecords.find((record) => recordKey(record) === item.key)!;
         const existing = await records.get([incoming.programId, incoming.date]);
@@ -206,6 +340,7 @@ export class BackupService {
         await records.put({ ...incoming, syncStatus: 'dirty' });
         importedRecords += 1;
       }
+
       const settings = transaction.objectStore('settings');
       const active = await settings.get('activeProgramId');
       if (!active && preview.data.activeProgramId && await programs.get(preview.data.activeProgramId)) {
@@ -219,7 +354,7 @@ export class BackupService {
         }
       }
       await transaction.done;
-      return { checkpointId, importedPrograms, importedRecords };
+      return { checkpointId, importedPrograms, importedRecords, importedExercises, importedMappings };
     } catch (error) {
       try { transaction.abort(); } catch { /* Already completed or aborted. */ }
       await transaction.done.catch(() => undefined);

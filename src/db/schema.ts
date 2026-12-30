@@ -1,5 +1,7 @@
 import type { DBSchema } from 'idb';
-import type { DailyRecord, Program } from '../domain/types';
+import type { DailyRecord, ExerciseDefinition, ExerciseKeyMapping, Program } from '../domain/types';
+
+export const DEFAULT_LOCAL_USER_ID = 'local';
 
 export type StoredProgram = Readonly<{
   programId: string;
@@ -7,6 +9,20 @@ export type StoredProgram = Readonly<{
   programHash: string;
   importedAt: string;
   metadataSyncStatus?: 'dirty' | 'synced';
+}>;
+
+export type StoredExerciseDefinition = Readonly<{
+  userId: string;
+  exerciseKey: string;
+  definition: ExerciseDefinition;
+  syncStatus?: 'dirty' | 'synced';
+}>;
+
+export type StoredExerciseMapping = Readonly<{
+  userId: string;
+  sourceKey: string;
+  mapping: ExerciseKeyMapping;
+  syncStatus?: 'dirty' | 'synced';
 }>;
 
 export type SyncMetadata = Readonly<{
@@ -29,6 +45,7 @@ export type SyncBaseline = Readonly<{
 export type Setting =
   | Readonly<{ key: 'activeProgramId'; value: string }>
   | Readonly<{ key: 'activeCycleId'; value: string }>
+  | Readonly<{ key: 'activeUserId'; value: string }>
   | Readonly<{ key: 'spreadsheetId'; value: string }>
   | Readonly<{ key: 'uiPreferences'; value: Record<string, boolean> }>;
 
@@ -40,7 +57,7 @@ export type BackupSnapshot = Readonly<{
 
 export type CloudVersion = Readonly<{
   userId: string;
-  kind: 'program' | 'record';
+  kind: 'program' | 'record' | 'exercise' | 'mapping';
   programId: string;
   date: string;
   revision: number;
@@ -59,4 +76,14 @@ export interface SprintLogDb extends DBSchema {
   settings: { key: string; value: Setting };
   backupSnapshots: { key: string; value: BackupSnapshot };
   cloudVersions: { key: [string, string, string, string]; value: CloudVersion };
+  exerciseLibrary: {
+    key: [string, string];
+    value: StoredExerciseDefinition;
+    indexes: { 'by-user': string };
+  };
+  exerciseMappings: {
+    key: [string, string];
+    value: StoredExerciseMapping;
+    indexes: { 'by-user': string };
+  };
 }

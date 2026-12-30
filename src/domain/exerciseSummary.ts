@@ -1,4 +1,5 @@
-import { isCountedExercise, getVolumeLoadByExercise } from './volume';
+import { getCompletedRepsForExercise, getCompletedSetsForExercise } from './strength';
+import { getVolumeLoadByExercise } from './volume';
 import type { DailyExerciseRecord, DailyRecord } from './types';
 
 export type ExerciseKeySummary = Readonly<{
@@ -9,7 +10,7 @@ export type ExerciseKeySummary = Readonly<{
   volumeLoadKg: number | null;
 }>;
 
-/** One date only. Keeps each source instance for future raw-record projection. */
+/** One date only. Groups by actual exerciseKey (preserving replacements and per-set actuals). */
 export function summarizeDailyExercisesByKey(record: DailyRecord): readonly ExerciseKeySummary[] {
   const groups = new Map<string, DailyExerciseRecord[]>();
   for (const exercise of record.exercises) {
@@ -24,18 +25,13 @@ export function summarizeDailyExercisesByKey(record: DailyRecord): readonly Exer
     let volumeLoadKg: number | null = 0;
 
     for (const exercise of instances) {
-      if (!isCountedExercise(exercise)) continue;
-      if (exercise.actualGroups.length === 0) totalReps = null;
-      for (const group of exercise.actualGroups) {
-        completedSets += group.sets;
-        if (totalReps !== null) {
-          const repetitions = group.reps * group.sets;
-          totalReps = Number.isSafeInteger(group.reps) && group.reps > 0
-            && Number.isSafeInteger(group.sets) && group.sets > 0
-            && Number.isSafeInteger(repetitions)
-            ? totalReps + repetitions : null;
-          if (totalReps !== null && !Number.isSafeInteger(totalReps)) totalReps = null;
-        }
+      const sets = getCompletedSetsForExercise(exercise);
+      if (sets === 0 && exercise.actualSets !== undefined) continue;
+      completedSets += sets;
+      const reps = getCompletedRepsForExercise(exercise);
+      if (totalReps !== null) {
+        totalReps = reps === null ? null : totalReps + reps;
+        if (totalReps !== null && !Number.isSafeInteger(totalReps)) totalReps = null;
       }
       const load = getVolumeLoadByExercise(exercise);
       if (volumeLoadKg !== null) {

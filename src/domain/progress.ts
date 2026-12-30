@@ -1,8 +1,8 @@
 import { isDateWithinRange } from './dateOnly';
 import type { DateRange } from './dateOnly';
+import { getCompletedSetsForExercise } from './strength';
 import { isRunningProgram, MUSCLE_GROUPS } from './types';
 import type { DailyRecord, MuscleGroup, Program } from './types';
-import { isCountedExercise } from './volume';
 
 export type MuscleTotals = Readonly<Record<MuscleGroup, number>>;
 export type MuscleProgress = Readonly<{
@@ -41,7 +41,10 @@ export function getCyclePlannedSetsByMuscle(programs: readonly Program[], week: 
   return totals;
 }
 
-/** Actual totals are recalculated from current completion state, never incrementally stored. */
+/**
+ * Actual totals are recalculated from current completion state, never incrementally stored.
+ * Uses actualSets exclusively when present (never double-counting actualGroups).
+ */
 export function getCompletedSetsByMuscle(
   program: Program, records: readonly DailyRecord[], week: DateRange,
 ): MuscleTotals {
@@ -54,8 +57,7 @@ export function getCompletedSetsByMuscle(
       || !isDateWithinRange(record.date, program)) continue;
 
     for (const exercise of record.exercises) {
-      if (!isCountedExercise(exercise)) continue;
-      for (const group of exercise.actualGroups) totals[exercise.primaryMuscle] += group.sets;
+      totals[exercise.primaryMuscle] += getCompletedSetsForExercise(exercise);
     }
   }
   return totals;

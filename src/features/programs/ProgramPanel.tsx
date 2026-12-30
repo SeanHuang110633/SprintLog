@@ -1,9 +1,13 @@
 import { useMemo, useState } from 'react';
 import type { ChangeEvent, FormEvent } from 'react';
+import { BUILTIN_STRENGTH_EXERCISES } from '../../data/builtinExercises';
 import { groupProgramsByCycle } from '../../db/repository';
-import type { CycleSummary } from '../../db/repository';
+import type { CreateExerciseInput, CycleSummary } from '../../db/repository';
 import type { StoredProgram } from '../../db/schema';
+import type { ExerciseResolutionDecision, ExerciseResolutionItem } from '../../domain/exerciseResolution';
 import { getCycleId, getTrainingType, isRunningProgram, MUSCLE_GROUPS, MUSCLE_LABELS } from '../../domain/types';
+import type { ExerciseDefinition, MuscleGroup } from '../../domain/types';
+import { ExercisePicker } from '../exercises/ExercisePicker';
 import type { ProgramPreview } from './service';
 import { ProgramService } from './service';
 
@@ -29,6 +33,9 @@ type Props = Readonly<{
   cycles?: readonly CycleSummary[];
   activeProgramId: string | null;
   activeCycleId?: string | null;
+  exerciseLibrary?: readonly ExerciseDefinition[];
+  recentExerciseKeys?: readonly string[];
+  onCreateCustomExercise?: (input: CreateExerciseInput) => Promise<ExerciseDefinition>;
   onChange: () => Promise<void>;
   beforeProgramChange?: () => boolean;
 }>;
@@ -39,6 +46,9 @@ export function ProgramPanel({
   cycles: externalCycles,
   activeProgramId,
   activeCycleId: externalCycleId,
+  exerciseLibrary = BUILTIN_STRENGTH_EXERCISES,
+  recentExerciseKeys = [],
+  onCreateCustomExercise,
   onChange,
   beforeProgramChange,
 }: Props) {
@@ -49,6 +59,8 @@ export function ProgramPanel({
   const [importSourceActuals, setImportSourceActuals] = useState(true);
   const [overwriteActualIds, setOverwriteActualIds] = useState<readonly string[]>([]);
   const [mainDistanceChoices, setMainDistanceChoices] = useState<Record<string, 'computed' | 'declared'>>({});
+  const [exerciseDecisions, setExerciseDecisions] = useState<Record<string, ExerciseResolutionDecision>>({});
+  const [pickerItem, setPickerItem] = useState<ExerciseResolutionItem | null>(null);
   const [errors, setErrors] = useState<readonly string[]>([]);
   const [message, setMessage] = useState('');
   const [busy, setBusy] = useState(false);
@@ -79,14 +91,20 @@ export function ProgramPanel({
     event.preventDefault();
     setMessage('');
     const syncResult = service.previewJson(text);
-    if (!syncResult.success) {
+    const onlyMissingKeyErrors = !syncResult.success
+      && syncResult.errors.length > 0
+      && syncResult.errors.every((e) => e.path.endsWith('.exerciseKey'));
+
+    if (!syncResult.success && !onlyMissingKeyErrors) {
       setPreview(null);
       setErrors(syncResult.errors.map((error) => `${error.path}：${error.reason}`));
       return;
     }
-    const basePreview = syncResult.preview!;
-    setPreview(basePreview);
-    setErrors([]);
+    if (syncResult.success) {
+      const basePreview = syncResult.preview!;
+      setPreview(basePreview);
+      setErrors([]);
+    }
 
     void service.previewImportJson(text).then((asyncResult) => {
       if (!asyncResult.success) {
@@ -96,6 +114,7 @@ export function ProgramPanel({
       }
       const nextPreview = asyncResult.preview;
       setPreview(nextPreview);
+      setErrors([]);
       if (nextPreview.recommendedCycleId && nextPreview.cycleCandidates.some((c) => c.cycleId === nextPreview.recommendedCycleId)) {
         setCycleMode('join_existing');
         setTargetCycleId(nextPreview.recommendedCycleId);
@@ -105,6 +124,7 @@ export function ProgramPanel({
       }
       setImportSourceActuals(true);
       setOverwriteActualIds([]);
+      setExerciseDecisions({});
       setMainDistanceChoices(Object.fromEntries(
         nextPreview.distanceChecks.filter((c) => c.mismatch).map((c) => [c.sessionId, c.mainDistanceSource ?? 'computed']),
       ));
@@ -133,6 +153,12 @@ export function ProgramPanel({
         : ['此 programId 已有不同課表；請在 JSON 中使用新的 programId，重新驗證後匯入。']);
       return;
     }
+    const pendingResolutionItems = preview.exerciseResolution?.items.filter((item) => item.status === 'needs_confirmation') ?? [];
+    const unresolved = pendingResolutionItems.filter((item) => !exerciseDecisions[item.groupId]);
+    if (unresolved.length > 0) {
+      setErrors([`尚有 ${unresolved.length} 個待確認動作未處理：${unresolved.map((u) => u.sourceName || u.sourceKey).join('、')}`]);
+      return;
+    }
     setBusy(true);
     try {
       const result = await service.confirmStructuredImport(preview, {
@@ -143,6 +169,7 @@ export function ProgramPanel({
         resolveActualConflict: overwriteActualIds.length > 0 ? 'overwrite' : 'keep_existing',
         overwriteActualSessionIds: overwriteActualIds,
         mainDistanceChoices,
+        exerciseDecisions: new Map(Object.entries(exerciseDecisions)),
       });
       if (result.status === 'conflict') {
         setErrors(['此 programId 已有不同課表；請在 JSON 中使用新的 programId，重新驗證後匯入。']);
@@ -211,6 +238,24 @@ export function ProgramPanel({
   const runningFieldNotes = activeCycle?.programs
     .filter((entry) => isRunningProgram(entry.program))
     .flatMap((entry) => (isRunningProgram(entry.program) ? entry.program.fieldNotes ?? [] : [])) ?? [];
+
+  const pendingResolutionItems = preview?.exerciseResolution?.items.filter((item) => item.status === 'needs_confirmation') ?? [];
+  const unresolvedResolutionCount = pendingResolutionItems.filter((item) => !exerciseDecisions[item.groupId]).length;
+
+  function setDecision(groupId: string, decision: ExerciseResolutionDecision) {
+    setExerciseDecisions((curr) => ({ ...curr, [groupId]: decision }));
+    setErrors([]);
+  }
+
+  function describeDecision(decision: ExerciseResolutionDecision | undefined): string {
+    if (!decision) return '尚未確認';
+    if (decision.action === 'create_new') {
+      return `建立新動作「${decision.name ?? '新動作'}」`;
+    }
+    const target = exerciseLibrary.find((ex) => ex.exerciseKey === decision.targetExerciseKey);
+    const label = target ? `${target.name}（${target.exerciseKey}）` : decision.targetExerciseKey;
+    return `${decision.reactivate ? '重新啟用並沿用：' : '對應既有動作：'}${label}`;
+  }
 
   return (
     <section className="panel" aria-labelledby="program-heading">
@@ -405,15 +450,135 @@ export function ProgramPanel({
             </div>
           )}
 
+          {preview.exerciseResolution && preview.exerciseResolution.totalUnique > 0 && (
+            <div className="cycle-choice-box" aria-label="動作資料庫比對">
+              <h4>動作資料庫比對</h4>
+              <p className="muted">
+                共 {preview.exerciseResolution.totalUnique} 種不同動作 · 既有動作：{preview.exerciseResolution.existingCount} · 新增動作：{preview.exerciseResolution.newCount} · 待確認動作：{preview.exerciseResolution.pendingCount}
+              </p>
+
+              {preview.exerciseResolution.items.some((item) => item.status === 'new') && (
+                <div>
+                  <strong>將自動加入動作資料庫的新動作（{preview.exerciseResolution.newCount}）</strong>
+                  <ul className="group-summary">
+                    {preview.exerciseResolution.items.filter((item) => item.status === 'new').map((item) => (
+                      <li key={item.groupId}>
+                        {item.normalizedName}（{item.sourceKey} · {item.primaryMuscle ? MUSCLE_LABELS[item.primaryMuscle] : '未指定肌群'}）
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+
+              {pendingResolutionItems.length > 0 && (
+                <div className="resolution-list">
+                  <strong>待確認動作（尚餘 {unresolvedResolutionCount} 項）</strong>
+                  {pendingResolutionItems.map((item) => {
+                    const decision = exerciseDecisions[item.groupId];
+                    const recommended = item.recommendedExerciseKey
+                      ? exerciseLibrary.find((ex) => ex.exerciseKey === item.recommendedExerciseKey)
+                      : undefined;
+                    const primaryMuscle: MuscleGroup = item.primaryMuscle ?? 'chest';
+                    return (
+                      <div key={item.groupId} className="resolution-item">
+                        <div className="resolution-item-head">
+                          <strong>{item.sourceName || '(未命名)'}</strong>
+                          {item.sourceKey && <span className="pill-badge">{item.sourceKey}</span>}
+                          {item.occurrences > 1 && <span className="pill-badge">出現 {item.occurrences} 次</span>}
+                          <span className="pill-badge">{describeDecision(decision)}</span>
+                        </div>
+                        <p className="muted">{item.message}</p>
+                        <div className="button-row">
+                          {item.reason === 'inactive_exercise' && item.existingByKey && (
+                            <button
+                              type="button"
+                              className="subtle-button compact-btn"
+                              onClick={() => setDecision(item.groupId, {
+                                action: 'use_existing',
+                                targetExerciseKey: item.existingByKey!.exerciseKey,
+                                reactivate: true,
+                                saveMapping: true,
+                              })}
+                            >
+                              重新啟用「{item.existingByKey.name}」
+                            </button>
+                          )}
+                          {recommended && item.reason !== 'inactive_exercise' && (
+                            <button
+                              type="button"
+                              className="subtle-button compact-btn"
+                              onClick={() => setDecision(item.groupId, {
+                                action: 'use_existing',
+                                targetExerciseKey: recommended.exerciseKey,
+                                saveMapping: true,
+                              })}
+                            >
+                              對應「{recommended.name}」
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            className="subtle-button compact-btn"
+                            onClick={() => setPickerItem(item)}
+                          >
+                            搜尋既有動作
+                          </button>
+                          <button
+                            type="button"
+                            className="subtle-button compact-btn"
+                            onClick={() => setDecision(item.groupId, {
+                              action: 'create_new',
+                              name: item.normalizedName || item.sourceName,
+                              primaryMuscle,
+                            })}
+                          >
+                            建立為新動作
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+
           {preview.weeklyTargets.map((week) => <p key={week.startDate}>
             {week.startDate}：{MUSCLE_GROUPS.map((muscle) => `${MUSCLE_LABELS[muscle]} ${week.setsByMuscle[muscle]}`).join(' · ')}
           </p>)}
           <div className="button-row">
-            <button type="button" onClick={confirmImport} disabled={busy || preview.diff.status === 'conflict'}>確認匯入</button>
-            <button type="button" className="subtle-button" onClick={() => setPreview(null)} disabled={busy}>取消</button>
+            <button
+              type="button"
+              onClick={confirmImport}
+              disabled={busy || preview.diff.status === 'conflict' || unresolvedResolutionCount > 0}
+            >
+              確認匯入
+            </button>
+            <button type="button" className="subtle-button" onClick={() => { setPreview(null); setExerciseDecisions({}); }} disabled={busy}>取消</button>
           </div>
         </div>}
       </details>
+      {pickerItem && (
+        <ExercisePicker
+          open={Boolean(pickerItem)}
+          title={`對應動作：${pickerItem.sourceName || pickerItem.sourceKey}`}
+          library={exerciseLibrary}
+          recentKeys={recentExerciseKeys}
+          initialQuery={pickerItem.normalizedName}
+          initialMuscle={pickerItem.primaryMuscle ?? 'all'}
+          onSelect={(picked) => {
+            setDecision(pickerItem.groupId, {
+              action: 'use_existing',
+              targetExerciseKey: picked.exerciseKey,
+              saveMapping: true,
+              reactivate: !picked.isActive,
+            });
+            setPickerItem(null);
+          }}
+          onCreateCustom={onCreateCustomExercise}
+          onClose={() => setPickerItem(null)}
+        />
+      )}
       {errors.length > 0 && <div role="alert" className="error-box">{errors.map((error) => <p key={error}>{error}</p>)}</div>}
       {message && <p role="status" className="success-box">{message}</p>}
     </section>

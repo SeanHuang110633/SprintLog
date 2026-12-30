@@ -1,4 +1,10 @@
 import { addCalendarDays, getWeekRange } from '../../domain/dateOnly';
+import {
+  applyExerciseResolutions,
+  buildExerciseResolutionPlan,
+  type ExerciseResolutionDecision,
+  type ExerciseResolutionPlan,
+} from '../../domain/exerciseResolution';
 import { compareProgramContent } from '../../domain/programs';
 import { getPlannedSetsByMuscle } from '../../domain/progress';
 import {
@@ -11,7 +17,7 @@ import {
   stableSourceActualId,
 } from '../../domain/running';
 import type { DistanceEstimate, MainDistanceCheck } from '../../domain/running';
-import { parseProgramJson } from '../../domain/schemas';
+import { parseProgramJson, validateProgram } from '../../domain/schemas';
 import type { ProgramValidationError, ProgramValidationResult } from '../../domain/schemas';
 import { getCycleId, getTrainingType, isRunningProgram } from '../../domain/types';
 import type { DateOnly, Program, RunningProgram, TrainingType } from '../../domain/types';
@@ -67,6 +73,8 @@ export type ProgramPreview = Readonly<{
   cycleCandidates: readonly CycleCandidate[];
   requiresCycleConfirmation: boolean;
   diff: ProgramPreviewDiff;
+  // Strength cross-cycle Exercise Resolution plan (Phase 5)
+  exerciseResolution?: ExerciseResolutionPlan;
 }>;
 
 export type ProgramImportConfirmation = Readonly<{
@@ -77,6 +85,7 @@ export type ProgramImportConfirmation = Readonly<{
   resolveActualConflict?: 'keep_existing' | 'overwrite';
   overwriteActualSessionIds?: readonly string[];
   mainDistanceChoices?: Readonly<Record<string, 'computed' | 'declared'>>;
+  exerciseDecisions?: ReadonlyMap<string, ExerciseResolutionDecision>;
 }>;
 
 function describeSourceActual(session: RunningProgram['sessions'][number]): string {
@@ -249,7 +258,39 @@ export class ProgramService {
       : undefined;
     const existingAll = await this.repository.listPrograms();
     const existingEntry = rawProgramId ? existingAll.find((item) => item.programId === rawProgramId) : undefined;
-    const parsed = parseProgramJson(text, {
+
+    // Phase 5: Build Exercise Resolution plan BEFORE strict schema validation so missing exerciseKeys can be resolved!
+    const [library, storedMappings] = await Promise.all([
+      this.repository.listEffectiveExerciseLibrary(),
+      this.repository.listExerciseMappings(),
+    ]);
+    const mappings = storedMappings.map((entry) => entry.mapping);
+    const resolutionPlan = buildExerciseResolutionPlan(raw, library, mappings);
+
+    // Fill placeholder exerciseKeys ONLY for pre-validation when missing_key items exist so schema checks all other fields.
+    let validationTarget: unknown = raw;
+    if (resolutionPlan && resolutionPlan.items.some((item) => item.reason === 'missing_key')) {
+      const cloned = structuredClone(raw) as Record<string, unknown>;
+      if (Array.isArray(cloned.sessions)) {
+        let placeholderSeq = 0;
+        for (const session of cloned.sessions) {
+          if (session && typeof session === 'object' && !Array.isArray(session) && Array.isArray((session as Record<string, unknown>).exercises)) {
+            for (const ex of (session as Record<string, unknown>).exercises as unknown[]) {
+              if (ex && typeof ex === 'object' && !Array.isArray(ex)) {
+                const rec = ex as Record<string, unknown>;
+                if (typeof rec.exerciseKey !== 'string' || !rec.exerciseKey.trim()) {
+                  placeholderSeq += 1;
+                  rec.exerciseKey = `__pending_key_${placeholderSeq}`;
+                }
+              }
+            }
+          }
+        }
+      }
+      validationTarget = cloned;
+    }
+
+    const parsed = validateProgram(validationTarget, {
       knownTrainingType: existingEntry ? getTrainingType(existingEntry.program) : undefined,
     });
     if (!parsed.success) return parsed;
@@ -268,7 +309,7 @@ export class ProgramService {
       const mergeResult = mergeAndValidateRunningProgram(
         existingEntry.program,
         program,
-        existingRecords.map((rec) => rec.date),
+        existingRecords,
       );
       if (!mergeResult.success) {
         return { success: false, errors: mergeResult.errors };
@@ -394,6 +435,7 @@ export class ProgramService {
           conflicts,
           warnings,
         },
+        ...(resolutionPlan ? { exerciseResolution: resolutionPlan } : {}),
       },
     };
   }
@@ -419,12 +461,37 @@ export class ProgramService {
     return result;
   }
 
-  /** Full confirmation with cycle choice, distance mismatch confirmation, actual handling & pre-import snapshot. */
+  /** Full confirmation with cycle choice, Exercise Resolution, distance mismatch confirmation, actual handling & pre-import snapshot. */
   async confirmStructuredImport(
     preview: ProgramPreview,
     confirmation: ProgramImportConfirmation,
   ): Promise<ProgramApplyResult> {
     let programToApply = preview.program;
+    let exerciseBatch: ProgramApplyOptions['exerciseResolution'] = undefined;
+
+    // Phase 5: Apply confirmed Exercise Resolutions before formal schema validation & atomic persistence
+    if (preview.exerciseResolution) {
+      const library = await this.repository.listEffectiveExerciseLibrary();
+      const decisions = confirmation.exerciseDecisions ?? new Map<string, ExerciseResolutionDecision>();
+      const applied = applyExerciseResolutions(preview.exerciseResolution, decisions, library);
+      const revalidated = validateProgram(applied.resolvedRawProgram);
+      if (!revalidated.success) {
+        const first = revalidated.errors[0];
+        throw new Error(`動作比對後課表驗證失敗：${first?.path ?? '$'}：${first?.reason ?? ''}`);
+      }
+      programToApply = revalidated.data;
+      if (
+        applied.newExercises.length > 0
+        || applied.reactivatedKeys.length > 0
+        || applied.newMappings.length > 0
+      ) {
+        exerciseBatch = {
+          newExercises: applied.newExercises,
+          reactivatedKeys: applied.reactivatedKeys,
+          newMappings: applied.newMappings,
+        };
+      }
+    }
 
     // P2-1: Persist user-selected mainDistanceSource WITHOUT destroying original session.mainDistanceM!
     if (isRunningProgram(programToApply) && confirmation.mainDistanceChoices) {
@@ -448,6 +515,7 @@ export class ProgramService {
       ...(confirmation.overwriteActualSessionIds !== undefined
         ? { overwriteActualSessionIds: confirmation.overwriteActualSessionIds }
         : {}),
+      ...(exerciseBatch ? { exerciseResolution: exerciseBatch } : {}),
     };
 
     const result = await this.repository.applyProgramImport(programToApply, options);

@@ -1,14 +1,34 @@
 import { z } from 'zod';
 import { setGroupSchema } from '../../domain/schemas';
+import {
+  ensurePlannedSnapshot,
+  expandGroupsToActualSets,
+  reindexActualSets,
+  summarizeSetsToGroups,
+} from '../../domain/strength';
 import { MUSCLE_GROUPS } from '../../domain/types';
 import type {
+  ActualSetRecord,
   DailyExerciseRecord,
   DateOnly,
+  ExerciseDefinition,
   MuscleGroup,
   RunningSessionRecord,
   SetGroup,
 } from '../../domain/types';
 import type { TrainingRepository } from '../../db/repository';
+
+const actualSetInputSchema = z.object({
+  setId: z.string().trim().min(1).optional(),
+  weightKg: z.number().finite().nonnegative('重量不可為負數'),
+  reps: z.number().int('次數必須為整數').positive('次數必須大於 0'),
+  completed: z.boolean(),
+  rpe: z.number().finite().min(1).max(10).optional(),
+  rir: z.number().finite().min(0).max(10).optional(),
+  restSec: z.number().finite().nonnegative().optional(),
+  note: z.string().trim().max(200).optional(),
+  completedAt: z.string().optional(),
+});
 
 const exerciseEditSchema = z.strictObject({
   name: z.string().trim().min(1),
@@ -23,6 +43,41 @@ export type ExerciseEdit = Readonly<{
   actualGroups: readonly SetGroup[];
   note?: string;
 }>;
+
+export type ActualSetInput = Readonly<{
+  setId?: string;
+  weightKg: number;
+  reps: number;
+  completed: boolean;
+  rpe?: number;
+  rir?: number;
+  restSec?: number;
+  note?: string;
+  completedAt?: string;
+}>;
+
+function materializeSets(exercise: DailyExerciseRecord): ActualSetRecord[] {
+  if (exercise.actualSets !== undefined) {
+    return reindexActualSets(exercise.actualSets.map((s) => ({ ...s })));
+  }
+  return expandGroupsToActualSets(exercise.actualGroups, exercise.completed);
+}
+
+function applySetsToExercise(
+  exercise: DailyExerciseRecord,
+  sets: readonly ActualSetRecord[],
+): DailyExerciseRecord {
+  const reindexed = reindexActualSets(sets);
+  const completedCount = reindexed.filter((s) => s.completed).length;
+  const next: DailyExerciseRecord = {
+    ...exercise,
+    actualSets: reindexed,
+    actualGroups: summarizeSetsToGroups(reindexed),
+    completed: reindexed.length > 0 && completedCount === reindexed.length,
+  };
+  delete (next as { legacyGroupsOrderUnknown?: boolean }).legacyGroupsOrderUnknown;
+  return next;
+}
 
 function editExercise(
   exercises: readonly DailyExerciseRecord[],
@@ -139,8 +194,20 @@ export class TrainingService {
       exercises,
       instanceId,
       (exercise) => {
-        if (completed && (exercise.removedFromDay || exercise.actualGroups.reduce((sum, group) => sum + group.sets, 0) === 0)) {
+        const totalSets = exercise.actualSets !== undefined
+          ? exercise.actualSets.length
+          : exercise.actualGroups.reduce((sum, group) => sum + group.sets, 0);
+        if (completed && (exercise.removedFromDay || totalSets === 0)) {
           throw new Error('零實際組數或已移除的動作不能標記完成');
+        }
+        if (exercise.actualSets !== undefined) {
+          const nowIso = new Date().toISOString();
+          const nextSets = exercise.actualSets.map((s) => ({
+            ...s,
+            completed,
+            ...(completed && !s.completedAt ? { completedAt: nowIso } : {}),
+          }));
+          return { ...exercise, actualSets: nextSets, completed };
         }
         return { ...exercise, completed };
       },
@@ -155,21 +222,314 @@ export class TrainingService {
       (exercise) => {
         const rest = { ...exercise };
         delete rest.note;
+        const nextCompleted = edit.actualGroups.length === 0 ? false : exercise.completed;
+        const nextActualSets = exercise.actualSets !== undefined
+          ? expandGroupsToActualSets(edit.actualGroups, nextCompleted)
+          : undefined;
         return {
           ...rest,
           ...edit,
-          completed: edit.actualGroups.length === 0 ? false : exercise.completed,
+          ...(nextActualSets !== undefined ? { actualSets: nextActualSets } : {}),
+          completed: nextCompleted,
           ...(note ? { note } : {}),
         };
       },
     ));
   }
 
+  /** Save exact ordered per-set actual records (preserves e.g. 60, 65, 67, 65 kg without merging). */
+  updateExerciseSets(programId: string, date: DateOnly, instanceId: string, sets: readonly ActualSetInput[]) {
+    const validated = sets.map((s, idx) => {
+      const parsed = actualSetInputSchema.parse(s);
+      return {
+        setId: parsed.setId || `set-${crypto.randomUUID()}`,
+        setIndex: idx + 1,
+        weightKg: parsed.weightKg,
+        reps: parsed.reps,
+        completed: parsed.completed,
+        ...(parsed.rpe !== undefined ? { rpe: parsed.rpe } : {}),
+        ...(parsed.rir !== undefined ? { rir: parsed.rir } : {}),
+        ...(parsed.restSec !== undefined ? { restSec: parsed.restSec } : {}),
+        ...(parsed.note ? { note: parsed.note } : {}),
+        ...(parsed.completedAt ? { completedAt: parsed.completedAt } : {}),
+      } satisfies ActualSetRecord;
+    });
+    return this.repository.updateDailyRecord(programId, date, (exercises) => editExercise(
+      exercises,
+      instanceId,
+      (exercise) => {
+        if (exercise.removedFromDay && validated.some((s) => s.completed)) {
+          throw new Error('已移除的動作不能標記組次完成');
+        }
+        return applySetsToExercise(exercise, validated);
+      },
+    ));
+  }
+
+  toggleSingleSet(programId: string, date: DateOnly, instanceId: string, setId: string, completed: boolean) {
+    const nowIso = new Date().toISOString();
+    return this.repository.updateDailyRecord(programId, date, (exercises) => editExercise(
+      exercises,
+      instanceId,
+      (exercise) => {
+        if (completed && exercise.removedFromDay) throw new Error('已移除的動作不能標記完成');
+        const sets = materializeSets(exercise);
+        let found = false;
+        const nextSets = sets.map((s) => {
+          if (s.setId !== setId) return s;
+          found = true;
+          return { ...s, completed, ...(completed ? { completedAt: nowIso } : {}) };
+        });
+        if (!found) throw new Error('找不到指定組次');
+        return applySetsToExercise(exercise, nextSets);
+      },
+    ));
+  }
+
+  addSingleSet(
+    programId: string,
+    date: DateOnly,
+    instanceId: string,
+    input?: Readonly<{ weightKg: number; reps: number; completed?: boolean }>,
+  ) {
+    return this.repository.updateDailyRecord(programId, date, (exercises) => editExercise(
+      exercises,
+      instanceId,
+      (exercise) => {
+        const sets = materializeSets(exercise);
+        const last = sets.at(-1);
+        const weightKg = input?.weightKg ?? last?.weightKg ?? 0;
+        const reps = input?.reps ?? last?.reps ?? 8;
+        if (!Number.isFinite(weightKg) || weightKg < 0) throw new Error('重量不可為負數');
+        if (!Number.isInteger(reps) || reps <= 0) throw new Error('次數必須為正整數');
+        const nextSet: ActualSetRecord = {
+          setId: `set-${crypto.randomUUID()}`,
+          setIndex: sets.length + 1,
+          weightKg,
+          reps,
+          completed: input?.completed ?? false,
+        };
+        return applySetsToExercise(exercise, [...sets, nextSet]);
+      },
+    ));
+  }
+
+  duplicateLastSet(programId: string, date: DateOnly, instanceId: string) {
+    return this.addSingleSet(programId, date, instanceId);
+  }
+
+  /** Quick-add N identical sets (e.g. 65kg × 8 × 3 sets -> 3 independent ordered set entries). */
+  quickAddSets(
+    programId: string,
+    date: DateOnly,
+    instanceId: string,
+    input: Readonly<{ count: number; weightKg: number; reps: number; completed?: boolean }>,
+  ) {
+    if (!Number.isInteger(input.count) || input.count <= 0 || input.count > 20) {
+      throw new Error('快速新增組數須為 1 至 20 的整數');
+    }
+    if (!Number.isFinite(input.weightKg) || input.weightKg < 0) throw new Error('重量不可為負數');
+    if (!Number.isInteger(input.reps) || input.reps <= 0) throw new Error('次數必須為正整數');
+    return this.repository.updateDailyRecord(programId, date, (exercises) => editExercise(
+      exercises,
+      instanceId,
+      (exercise) => {
+        const sets = materializeSets(exercise);
+        const added: ActualSetRecord[] = [];
+        for (let i = 0; i < input.count; i += 1) {
+          added.push({
+            setId: `set-${crypto.randomUUID()}`,
+            setIndex: sets.length + i + 1,
+            weightKg: input.weightKg,
+            reps: input.reps,
+            completed: input.completed ?? false,
+          });
+        }
+        return applySetsToExercise(exercise, [...sets, ...added]);
+      },
+    ));
+  }
+
+  deleteSingleSet(programId: string, date: DateOnly, instanceId: string, setId: string) {
+    return this.repository.updateDailyRecord(programId, date, (exercises) => editExercise(
+      exercises,
+      instanceId,
+      (exercise) => {
+        const sets = materializeSets(exercise);
+        const nextSets = sets.filter((s) => s.setId !== setId);
+        if (nextSets.length === sets.length) throw new Error('找不到指定組次');
+        return applySetsToExercise(exercise, nextSets);
+      },
+    ));
+  }
+
+  completeAllSets(programId: string, date: DateOnly, instanceId: string) {
+    return this.setExerciseCompletion(programId, date, instanceId, true);
+  }
+
+  /**
+   * Same-day exercise replacement (Phase 2.2):
+   * - Preserves original plannedSnapshot without modifying the underlying program or other dates.
+   * - If 0 sets are completed: replaces in-place while retaining plannedSnapshot.
+   * - If >= 1 set is already completed (mid-session replacement): keeps completed sets on the
+   *   original exerciseKey untouched (never reclassifies or deletes completed work!) and creates
+   *   a linked replacement entry carrying the remaining uncompleted sets (or 1 fresh set if all were done).
+   */
+  replaceExerciseForDay(
+    programId: string,
+    date: DateOnly,
+    instanceId: string,
+    replacement: Pick<ExerciseDefinition, 'exerciseKey' | 'name' | 'primaryMuscle'>,
+  ) {
+    return this.repository.updateDailyRecord(programId, date, (exercises) => {
+      const idx = exercises.findIndex((ex) => ex.instanceId === instanceId);
+      if (idx < 0) throw new Error('找不到當日動作');
+      const target = exercises[idx];
+      const snapshot = ensurePlannedSnapshot(target);
+      const sets = materializeSets(target);
+      const completedSets = sets.filter((s) => s.completed);
+      const remainingSets = sets.filter((s) => !s.completed);
+
+      // Case A: No completed sets yet -> safe to replace in-place, preserving plannedSnapshot
+      if (completedSets.length === 0) {
+        const updated: DailyExerciseRecord = {
+          ...target,
+          ...(snapshot ? { plannedSnapshot: snapshot } : {}),
+          exerciseKey: replacement.exerciseKey,
+          name: replacement.name,
+          primaryMuscle: replacement.primaryMuscle,
+          actualSets: sets,
+          actualGroups: summarizeSetsToGroups(sets),
+        };
+        return exercises.map((ex, i) => (i === idx ? updated : ex));
+      }
+
+      // Case B: Mid-session replacement -> keep completed sets on original exerciseKey untouched,
+      // and move remaining uncompleted sets to a linked actual exercise entry!
+      const keptOriginal = applySetsToExercise(
+        {
+          ...target,
+          ...(snapshot ? { plannedSnapshot: snapshot } : {}),
+        },
+        completedSets,
+      );
+      const carriedSets: ActualSetRecord[] = remainingSets.length > 0
+        ? reindexActualSets(remainingSets)
+        : [{
+          setId: `set-${crypto.randomUUID()}`,
+          setIndex: 1,
+          weightKg: completedSets.at(-1)?.weightKg ?? 0,
+          reps: completedSets.at(-1)?.reps ?? 8,
+          completed: false,
+        }];
+      const splitReplacement: DailyExerciseRecord = {
+        instanceId: `custom:${crypto.randomUUID()}`,
+        source: 'custom',
+        replacedFromInstanceId: target.instanceId,
+        ...(snapshot ? { plannedSnapshot: snapshot } : {}),
+        exerciseKey: replacement.exerciseKey,
+        name: replacement.name,
+        primaryMuscle: replacement.primaryMuscle,
+        actualSets: carriedSets,
+        actualGroups: summarizeSetsToGroups(carriedSets),
+        completed: false,
+      };
+      const next = [...exercises];
+      next.splice(idx, 1, keptOriginal, splitReplacement);
+      return next;
+    });
+  }
+
+  /** Restore a replaced exercise back to its original plannedSnapshot (only when no completed sets would be reclassified). */
+  restoreOriginalExercise(programId: string, date: DateOnly, instanceId: string) {
+    return this.repository.updateDailyRecord(programId, date, (exercises) => editExercise(
+      exercises,
+      instanceId,
+      (exercise) => {
+        if (!exercise.plannedSnapshot) throw new Error('此動作沒有可恢復的原訂計畫快照');
+        const sets = materializeSets(exercise);
+        if (sets.some((s) => s.completed)) {
+          throw new Error('此替換動作已有已完成組次，請先取消勾選或使用歷史動作重新指定，避免誤改實績歸屬');
+        }
+        const snap = exercise.plannedSnapshot;
+        const restoredSets = expandGroupsToActualSets(snap.plannedGroups, false);
+        return {
+          ...exercise,
+          exerciseKey: snap.exerciseKey,
+          name: snap.name,
+          primaryMuscle: snap.primaryMuscle,
+          actualSets: restoredSets,
+          actualGroups: snap.plannedGroups.map((g) => ({ ...g })),
+          completed: false,
+        };
+      },
+    ));
+  }
+
+  /**
+   * Explicitly reassign a historical exercise's exerciseKey/name/muscle (Phase 3.3).
+   * Always writes a durable pre-edit backup checkpoint before mutating history!
+   */
+  async reassignHistoricalExercise(
+    programId: string,
+    date: DateOnly,
+    instanceId: string,
+    targetExercise: Pick<ExerciseDefinition, 'exerciseKey' | 'name' | 'primaryMuscle'>,
+  ) {
+    const checkpointId = await this.repository.createBackupCheckpoint();
+    const record = await this.repository.updateDailyRecord(programId, date, (exercises) => editExercise(
+      exercises,
+      instanceId,
+      (exercise) => {
+        const snapshot = ensurePlannedSnapshot(exercise);
+        return {
+          ...exercise,
+          ...(snapshot ? { plannedSnapshot: snapshot } : {}),
+          exerciseKey: targetExercise.exerciseKey,
+          name: targetExercise.name,
+          primaryMuscle: targetExercise.primaryMuscle,
+        };
+      },
+    ));
+    return { record, checkpointId };
+  }
+
+  /**
+   * Convert a legacy actualGroups record into editable per-set actualSets after saving a recoverable snapshot.
+   */
+  async convertLegacyGroupsToSets(programId: string, date: DateOnly, instanceId: string) {
+    const checkpointId = await this.repository.createBackupCheckpoint();
+    const record = await this.repository.updateDailyRecord(programId, date, (exercises) => editExercise(
+      exercises,
+      instanceId,
+      (exercise) => {
+        if (exercise.actualSets !== undefined) return exercise;
+        const expanded = expandGroupsToActualSets(exercise.actualGroups, exercise.completed);
+        return {
+          ...exercise,
+          actualSets: expanded,
+          legacyGroupsOrderUnknown: true,
+        };
+      },
+    ));
+    return { record, checkpointId };
+  }
+
   setRemovedFromDay(programId: string, date: DateOnly, instanceId: string, removed: boolean) {
     return this.repository.updateDailyRecord(programId, date, (exercises) => editExercise(
       exercises,
       instanceId,
-      (exercise) => ({ ...exercise, removedFromDay: removed, completed: removed ? false : exercise.completed }),
+      (exercise) => {
+        const nextSets = removed && exercise.actualSets !== undefined
+          ? exercise.actualSets.map((s) => ({ ...s, completed: false }))
+          : exercise.actualSets;
+        return {
+          ...exercise,
+          ...(nextSets !== undefined ? { actualSets: nextSets } : {}),
+          removedFromDay: removed,
+          completed: removed ? false : exercise.completed,
+        };
+      },
     ));
   }
 
@@ -177,9 +537,18 @@ export class TrainingService {
     if (!exerciseKey.trim()) throw new Error('動作種類 ID 不可空白');
     const { note, ...edit } = exerciseEditSchema.parse(input);
     const instanceId = `custom:${crypto.randomUUID()}`;
+    const actualSets = expandGroupsToActualSets(edit.actualGroups, false);
     return this.repository.updateDailyRecord(programId, date, (exercises) => [
       ...exercises,
-      { instanceId, source: 'custom', exerciseKey, ...edit, completed: false, ...(note ? { note } : {}) },
+      {
+        instanceId,
+        source: 'custom',
+        exerciseKey,
+        ...edit,
+        actualSets,
+        completed: false,
+        ...(note ? { note } : {}),
+      },
     ]);
   }
 

@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { BUILTIN_STRENGTH_EXERCISES } from '../data/builtinExercises';
 import { openSprintLogDb } from '../db';
 import { groupProgramsByCycle, TrainingRepository } from '../db/repository';
 import type { CycleSummary } from '../db/repository';
 import type { StoredProgram } from '../db/schema';
 import { getCycleId, getTrainingType } from '../domain/types';
+import type { ExerciseDefinition } from '../domain/types';
 import { ProgramService } from '../features/programs/service';
 import { TrainingService } from '../features/training/service';
 import { BackupService } from '../features/backup/service';
@@ -20,6 +22,8 @@ export function useWorkspace() {
   const [programs, setPrograms] = useState<readonly StoredProgram[]>([]);
   const [activeProgramId, setActiveProgramId] = useState<string | null>(null);
   const [activeCycleId, setActiveCycleId] = useState<string | null>(null);
+  const [exerciseLibrary, setExerciseLibrary] = useState<readonly ExerciseDefinition[]>(BUILTIN_STRENGTH_EXERCISES);
+  const [recentExerciseKeys, setRecentExerciseKeys] = useState<readonly string[]>([]);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -30,10 +34,12 @@ export function useWorkspace() {
       close = () => db.close();
       const repository = new TrainingRepository(db);
       const programService = new ProgramService(repository);
-      const [all, selectedProgram, selectedCycle] = await Promise.all([
+      const [all, selectedProgram, selectedCycle, library, recentKeys] = await Promise.all([
         programService.listPrograms(),
         programService.getActiveProgramId(),
         programService.getActiveCycleId(),
+        repository.listEffectiveExerciseLibrary(),
+        repository.getRecentExerciseKeys(),
       ]);
       if (!active) return;
       const fallbackProgram = all.find((entry) => entry.programId === selectedProgram) ?? all[0] ?? null;
@@ -49,6 +55,8 @@ export function useWorkspace() {
       setPrograms(all);
       setActiveProgramId(fallbackProgram?.programId ?? null);
       setActiveCycleId(resolvedCycleId);
+      setExerciseLibrary(library);
+      setRecentExerciseKeys(recentKeys);
     }).catch((reason: unknown) => {
       if (active) setError(reason instanceof Error ? reason.message : '無法開啟本機資料庫');
     });
@@ -57,10 +65,12 @@ export function useWorkspace() {
 
   const refresh = useCallback(async () => {
     if (!services) return;
-    const [all, selectedProgram, selectedCycle] = await Promise.all([
+    const [all, selectedProgram, selectedCycle, library, recentKeys] = await Promise.all([
       services.programs.listPrograms(),
       services.programs.getActiveProgramId(),
       services.programs.getActiveCycleId(),
+      services.repository.listEffectiveExerciseLibrary(),
+      services.repository.getRecentExerciseKeys(),
     ]);
     const fallbackProgram = all.find((entry) => entry.programId === selectedProgram) ?? all[0] ?? null;
     const resolvedCycleId = selectedCycle && all.some((entry) => getCycleId(entry.program) === selectedCycle)
@@ -69,6 +79,8 @@ export function useWorkspace() {
     setPrograms(all);
     setActiveProgramId(fallbackProgram?.programId ?? null);
     setActiveCycleId(resolvedCycleId);
+    setExerciseLibrary(library);
+    setRecentExerciseKeys(recentKeys);
   }, [services]);
 
   const cycles: readonly CycleSummary[] = useMemo(() => groupProgramsByCycle(programs), [programs]);
@@ -98,6 +110,8 @@ export function useWorkspace() {
     activeCycle,
     activeCyclePrograms,
     activeProgram,
+    exerciseLibrary,
+    recentExerciseKeys,
     error,
     refresh,
   };

@@ -741,7 +741,280 @@ a:focus-visible {
 .panel .compact-btn { min-height: 36px; padding: 6px 10px; font-size: 12px; }
 .running-unplanned-box { margin-top: 16px; }
 
+/* Phase 2-5: Per-set strength tracking, ExercisePicker Bottom Sheet, ExerciseLibrary & Resolution */
+.replaced-origin {
+  margin: 6px 0 0;
+  font-size: 12px;
+}
+
+.per-set-section {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+
+.set-table {
+  display: grid;
+  gap: 6px;
+}
+
+.set-table-head,
+.set-row {
+  display: grid;
+  grid-template-columns: 38px minmax(0, 1fr) minmax(0, 1fr) 44px 36px;
+  align-items: center;
+  gap: 8px;
+}
+
+.set-table-head {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-muted);
+  padding: 0 4px;
+}
+
+.set-row {
+  padding: 6px 4px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-removed);
+}
+
+.set-row.is-done {
+  background: var(--surface-subtle);
+  border-color: var(--border-strong);
+}
+
+.set-index {
+  text-align: center;
+  font-size: 13px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-secondary);
+}
+
+.panel .set-num-input {
+  padding: 7px 8px;
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+
+.set-check-cell {
+  display: grid !important;
+  place-items: center;
+  cursor: pointer;
+}
+
+.set-check-cell input {
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  accent-color: var(--accent);
+}
+
+.panel .set-del-btn {
+  width: 34px;
+  min-height: 34px;
+  padding: 0;
+  display: grid;
+  place-items: center;
+}
+
+.set-controls {
+  margin-top: 10px;
+}
+
+.quick-add-bar {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-subtle);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 8px;
+}
+
+.sheet-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  background: rgba(17, 17, 17, 0.42);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+}
+
+.exercise-picker-sheet {
+  width: min(100%, 560px);
+  max-height: 86dvh;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 20px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--surface);
+  overflow-y: auto;
+  box-shadow: 0 18px 42px rgba(0, 0, 0, 0.16);
+}
+
+.sheet-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.sheet-header h3 { margin: 0; font-size: 17px; }
+
+.picker-search-bar input {
+  width: 100%;
+  padding: 11px 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  font: inherit;
+}
+
+.muscle-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.panel .chip-btn,
+.exercise-picker-sheet .chip-btn {
+  min-height: 32px;
+  padding: 4px 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.panel .chip-btn.is-selected,
+.exercise-picker-sheet .chip-btn.is-selected {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #ffffff;
+}
+
+.picker-list {
+  display: grid;
+  gap: 6px;
+  max-height: 340px;
+  overflow-y: auto;
+}
+
+.exercise-picker-sheet .picker-option {
+  width: 100%;
+  min-height: 48px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--text);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.exercise-picker-sheet .picker-option:hover {
+  background: var(--surface-subtle);
+  border-color: var(--border-strong);
+}
+
+.picker-option-main {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.picker-option-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.picker-option-meta .pill-badge { margin-left: 0; }
+
+.sheet-footer {
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  justify-content: flex-end;
+}
+
+.similar-list { display: grid; gap: 6px; margin-top: 8px; }
+.similar-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 13px;
+}
+
+.secondary-muscle-field {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 10px 12px;
+  margin: 0;
+}
+
+.secondary-muscle-field legend {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  padding: 0 4px;
+}
+
+.library-details { margin-top: 14px; }
+.library-list { display: grid; gap: 8px; margin-top: 12px; }
+.library-meta { margin: 4px 0 0; font-size: 12px; }
+
+.resolution-list { display: grid; gap: 10px; margin-top: 8px; }
+.resolution-item {
+  padding: 10px 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  background: var(--surface-removed);
+}
+.resolution-item-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.resolution-item-head .pill-badge { margin-left: 0; }
+
 @media (max-width: 600px) {
+  .sheet-backdrop {
+    align-items: flex-end;
+    padding: 0;
+  }
+  .exercise-picker-sheet {
+    width: 100%;
+    max-height: 88dvh;
+    border-radius: 16px 16px 0 0;
+    padding: 18px 16px 24px;
+  }
+  .set-table-head,
+  .set-row {
+    grid-template-columns: 28px minmax(0, 1fr) minmax(0, 1fr) 40px 32px;
+    gap: 6px;
+  }
   .week-calendar { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .running-stat-cards { grid-template-columns: 1fr; }
   .panel .compact-input { width: calc(50% - 6px); flex: 1 1 110px; }

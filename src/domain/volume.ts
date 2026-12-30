@@ -1,10 +1,14 @@
 import { isDateWithinRange } from './dateOnly';
 import type { DateRange } from './dateOnly';
 import { isRunningProgram } from './types';
-import type { DailyExerciseRecord, DailyRecord, Program, SetGroup } from './types';
+import type { ActualSetRecord, DailyExerciseRecord, DailyRecord, Program, SetGroup } from './types';
 
 export function isCountedExercise(exercise: DailyExerciseRecord): boolean {
-  return exercise.completed && !exercise.removedFromDay;
+  if (exercise.removedFromDay) return false;
+  if (exercise.actualSets !== undefined) {
+    return exercise.actualSets.some((set) => set.completed);
+  }
+  return exercise.completed;
 }
 
 function isCalculableGroup(group: SetGroup): boolean {
@@ -13,9 +17,30 @@ function isCalculableGroup(group: SetGroup): boolean {
     && Number.isFinite(group.weightKg) && group.weightKg >= 0;
 }
 
-/** null means N/A; zero is a valid result for completed exercises with 0 kg entered. */
+function isCalculableSet(set: ActualSetRecord): boolean {
+  return Number.isSafeInteger(set.reps) && set.reps > 0
+    && Number.isFinite(set.weightKg) && set.weightKg >= 0;
+}
+
+/**
+ * null means N/A; zero is a valid result for completed exercises with 0 kg entered or zero completed sets.
+ * When actualSets is present, it is the sole source of truth (NEVER combined with actualGroups).
+ */
 export function getVolumeLoadByExercise(exercise: DailyExerciseRecord): number | null {
-  if (!isCountedExercise(exercise)) return 0;
+  if (exercise.removedFromDay) return 0;
+
+  if (exercise.actualSets !== undefined) {
+    let total = 0;
+    for (const set of exercise.actualSets) {
+      if (!set.completed) continue;
+      if (!isCalculableSet(set)) return null;
+      total += set.weightKg * set.reps;
+      if (!Number.isFinite(total)) return null;
+    }
+    return total;
+  }
+
+  if (!exercise.completed) return 0;
   if (exercise.actualGroups.length === 0) return null;
 
   let total = 0;

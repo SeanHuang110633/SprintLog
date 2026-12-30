@@ -589,6 +589,7 @@ export type MergedRunningProgramResult =
     merged: RunningProgram;
     normalizedIncoming: RunningProgram;
     retainedSessions: readonly RunningPlannedSession[];
+    movedEmptyDrafts: readonly Readonly<{ sessionId: string; oldDate: DateOnly }>[];
   }>
   | Readonly<{
     success: false;
@@ -596,14 +597,16 @@ export type MergedRunningProgramResult =
   }>;
 
 /**
- * Shared merge + full validation helper used identically by import preview and import write (P1).
- * Retains omitted existing sessions & preferences, then re-validates the merged program and
- * checks all retained sessions, missingPlanDates, and existing daily record dates against the new range.
+ * Shared merge + full validation helper used identically by import preview and import write.
+ * - Retains omitted existing sessions & preferences (P1-1).
+ * - Blocks out-of-range shortened cycles (Round 2 P1).
+ * - Blocks moving a sessionId (or importActualId) that already has actual records to another date (Phase 0),
+ *   while allowing date changes for not-started or empty-draft sessions.
  */
 export function mergeAndValidateRunningProgram(
   existing: RunningProgram,
   incoming: RunningProgram,
-  existingRecordDates: readonly DateOnly[] = [],
+  existingRecords: readonly DailyRecord[] = [],
 ): MergedRunningProgramResult {
   const incomingSessionIds = new Set(incoming.sessions.map((s) => s.sessionId));
   const prevById = new Map(existing.sessions.map((s) => [s.sessionId, s]));
@@ -619,8 +622,56 @@ export function mergeAndValidateRunningProgram(
 
   const retainedSessions = existing.sessions.filter((session) => !incomingSessionIds.has(session.sessionId));
 
-  // Explicit boundary checks before full validateProgram so users get actionable conflict dates
+  // Index existing running session records across ALL dates for cross-date sessionId / importActualId checks
+  const recordsBySessionId = new Map<string, { date: DateOnly; session: RunningSessionRecord }[]>();
+  const recordsByImportActualId = new Map<string, { date: DateOnly; session: RunningSessionRecord }[]>();
+  const existingRecordDates: DateOnly[] = [];
+
+  for (const record of existingRecords) {
+    if (record.programId !== incoming.programId) continue;
+    existingRecordDates.push(record.date);
+    for (const item of record.runningSessions ?? []) {
+      if (item.sessionId) {
+        const list = recordsBySessionId.get(item.sessionId) ?? [];
+        list.push({ date: record.date, session: item });
+        recordsBySessionId.set(item.sessionId, list);
+      }
+      if (item.importActualId) {
+        const list = recordsByImportActualId.get(item.importActualId) ?? [];
+        list.push({ date: record.date, session: item });
+        recordsByImportActualId.set(item.importActualId, list);
+      }
+    }
+  }
+
+  // Explicit boundary and cross-date conflict checks before full validateProgram
   const rangeErrors: ProgramValidationError[] = [];
+  const movedEmptyDrafts: { sessionId: string; oldDate: DateOnly }[] = [];
+
+  for (const session of normalizedIncomingSessions) {
+    const expectedActualId = stableSourceActualId(incoming.programId, session.sessionId);
+    const matchedEntries = [
+      ...(recordsBySessionId.get(session.sessionId) ?? []),
+      ...(recordsByImportActualId.get(expectedActualId) ?? []),
+    ];
+    const seenDates = new Set<string>();
+    for (const entry of matchedEntries) {
+      if (entry.date === session.date) continue;
+      const dedupeKey = `${entry.date}::${entry.session.recordId}`;
+      if (seenDates.has(dedupeKey)) continue;
+      seenDates.add(dedupeKey);
+
+      if (hasRunningSessionActualContent(entry.session)) {
+        rangeErrors.push({
+          path: `$.sessions[${session.sessionId}].date`,
+          reason: `課次 ${session.sessionId}（${session.title}）在 ${entry.date} 已有實績紀錄，不可將日期變更為 ${session.date}；系統不會自動搬移、複製或刪除歷史實績，請維持原日期或改用新的 sessionId。`,
+        });
+      } else {
+        movedEmptyDrafts.push({ sessionId: session.sessionId, oldDate: entry.date });
+      }
+    }
+  }
+
   for (const retained of retainedSessions) {
     if (retained.date < incoming.startDate || retained.date > incoming.endDate) {
       rangeErrors.push({
@@ -693,6 +744,7 @@ export function mergeAndValidateRunningProgram(
     merged: revalidated.data,
     normalizedIncoming: { ...incoming, sessions: normalizedIncomingSessions },
     retainedSessions,
+    movedEmptyDrafts,
   };
 }
 

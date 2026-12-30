@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
-import type { DailyRecord, DateOnly } from '../../domain/types';
+import type { DailyRecord, DateOnly, ExerciseDefinition } from '../../domain/types';
 import type { DailyView } from '../../db/repository';
-import type { ExerciseEdit } from './service';
+import type { ActualSetInput, ExerciseEdit } from './service';
 import { TrainingService } from './service';
 
 export type PendingEdit = Readonly<{ instanceId: string; input: ExerciseEdit }>;
@@ -90,6 +90,44 @@ export function useDailyTraining(
   const removeCustom = useCallback((instanceId: string) => commit(
     () => service.removeCustomExercise(programId, date, instanceId),
   ), [commit, service, programId, date]);
+  const updateSets = useCallback((instanceId: string, sets: readonly ActualSetInput[]) => commit(
+    () => service.updateExerciseSets(programId, date, instanceId, sets),
+  ), [commit, service, programId, date]);
+  const toggleSet = useCallback((instanceId: string, setId: string, completed: boolean) => commit(
+    () => service.toggleSingleSet(programId, date, instanceId, setId, completed),
+  ), [commit, service, programId, date]);
+  const addSet = useCallback((instanceId: string, input?: Readonly<{ weightKg: number; reps: number; completed?: boolean }>) => commit(
+    () => service.addSingleSet(programId, date, instanceId, input),
+  ), [commit, service, programId, date]);
+  const duplicateLastSet = useCallback((instanceId: string) => commit(
+    () => service.duplicateLastSet(programId, date, instanceId),
+  ), [commit, service, programId, date]);
+  const quickAddSets = useCallback((instanceId: string, input: Readonly<{ count: number; weightKg: number; reps: number; completed?: boolean }>) => commit(
+    () => service.quickAddSets(programId, date, instanceId, input),
+  ), [commit, service, programId, date]);
+  const deleteSet = useCallback((instanceId: string, setId: string) => commit(
+    () => service.deleteSingleSet(programId, date, instanceId, setId),
+  ), [commit, service, programId, date]);
+  const completeAllSets = useCallback((instanceId: string) => commit(
+    () => service.completeAllSets(programId, date, instanceId),
+  ), [commit, service, programId, date]);
+  const replaceExercise = useCallback((instanceId: string, replacement: Pick<ExerciseDefinition, 'exerciseKey' | 'name' | 'primaryMuscle'>) => commit(
+    () => service.replaceExerciseForDay(programId, date, instanceId, replacement),
+  ), [commit, service, programId, date]);
+  const restoreOriginal = useCallback((instanceId: string) => commit(
+    () => service.restoreOriginalExercise(programId, date, instanceId),
+  ), [commit, service, programId, date]);
+  const reassignHistorical = useCallback((instanceId: string, target: Pick<ExerciseDefinition, 'exerciseKey' | 'name' | 'primaryMuscle'>) => commit(
+    async () => (await service.reassignHistoricalExercise(programId, date, instanceId, target)).record,
+  ), [commit, service, programId, date]);
+  const convertLegacyGroups = useCallback((instanceId: string) => commit(
+    async () => (await service.convertLegacyGroupsToSets(programId, date, instanceId)).record,
+  ), [commit, service, programId, date]);
 
-  return { view, error, saving, pendingEdit, saveEdit, retryEdit, setCompletion, setRemoved, addCustom, removeCustom };
+  return {
+    view, error, saving, pendingEdit, saveEdit, retryEdit,
+    setCompletion, setRemoved, addCustom, removeCustom,
+    updateSets, toggleSet, addSet, duplicateLastSet, quickAddSets, deleteSet, completeAllSets,
+    replaceExercise, restoreOriginal, reassignHistorical, convertLegacyGroups,
+  };
 }

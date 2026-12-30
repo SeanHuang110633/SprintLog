@@ -797,3 +797,81 @@ describe('Round 2 Review P2: Historical Plan Snapshot stays frozen and consisten
   });
 });
 
+describe('Phase 0: Running cross-date duplicate import prevention (same-week and cross-week)', () => {
+  it('blocks cross-week and same-week date moves for sessions with existing actuals (with or without incoming actual) and prevents duplicate 750m stats', async () => {
+    const dev = await createDevice('phase0-cross-date');
+    const pInit = await dev.programs.previewImportJson(JSON.stringify(SYNTHETIC_GPP1_RUNNING_RAW));
+    if (!pInit.success) throw new Error('expected valid');
+    await dev.programs.confirmStructuredImport(pInit.preview, {
+      cycleMode: 'create_new',
+      importSourceActuals: true,
+    });
+
+    // Cross-week move: 12/24 -> 12/28 keeping same sessionId and actual -> MUST block!
+    const crossWeekRaw = structuredClone(SYNTHETIC_GPP1_RUNNING_RAW) as Record<string, unknown>;
+    const dec24Cross = (crossWeekRaw.sessions as Record<string, unknown>[]).find((s) => s.sessionId === 'gpp1-run-2026-12-24')!;
+    dec24Cross.date = '2026-12-28';
+
+    const crossPrev = await dev.programs.previewImportJson(JSON.stringify(crossWeekRaw));
+    expect(crossPrev.success).toBe(false);
+    if (crossPrev.success) throw new Error('expected cross-week date move to be blocked');
+    expect(crossPrev.errors.some((e) => e.reason.includes('2026-12-24') && e.reason.includes('2026-12-28'))).toBe(true);
+
+    const parsedCross = parseProgramJson(JSON.stringify(crossWeekRaw));
+    if (!parsedCross.success) throw new Error('standalone JSON valid');
+    await expect(
+      dev.repository.applyProgramImport(parsedCross.data, { allowPlanUpdate: true, importSourceActuals: true }),
+    ).rejects.toThrow(/2026-12-24/);
+
+    // Same-week move WITHOUT incoming actual: 12/24 -> 12/26 -> MUST also block to avoid orphaned/mismatched stats!
+    const sameWeekNoActualRaw = structuredClone(SYNTHETIC_GPP1_RUNNING_RAW) as Record<string, unknown>;
+    const dec24Same = (sameWeekNoActualRaw.sessions as Record<string, unknown>[]).find((s) => s.sessionId === 'gpp1-run-2026-12-24')!;
+    dec24Same.date = '2026-12-26';
+    delete dec24Same.actual;
+
+    const samePrev = await dev.programs.previewImportJson(JSON.stringify(sameWeekNoActualRaw));
+    expect(samePrev.success).toBe(false);
+    if (samePrev.success) throw new Error('expected same-week date move without actual to be blocked');
+    expect(samePrev.errors.some((e) => e.reason.includes('2026-12-24') && e.reason.includes('2026-12-26'))).toBe(true);
+
+    // Verify 12/24 still has 750m and 12/28 / 12/26 have ZERO records!
+    expect(await dev.repository.getDailyRecord('gpp1-running-2026-11-30', '2026-12-28')).toBeNull();
+    expect(await dev.repository.getDailyRecord('gpp1-running-2026-11-30', '2026-12-26')).toBeNull();
+    const dec24Rec = await dev.repository.getDailyRecord('gpp1-running-2026-11-30', '2026-12-24');
+    expect(computeRunningSessionActualDistance(dec24Rec!.runningSessions![0])).toBe(750);
+  });
+
+  it('allows moving an unstarted or empty-draft session to another date cleanly without duplicating drafts', async () => {
+    const dev = await createDevice('phase0-unstarted-move');
+    const pInit = await dev.programs.previewImportJson(JSON.stringify(SYNTHETIC_GPP1_RUNNING_RAW));
+    if (!pInit.success) throw new Error('expected valid');
+    await dev.programs.confirmStructuredImport(pInit.preview, {
+      cycleMode: 'create_new',
+      importSourceActuals: true,
+    });
+
+    // Save an empty (0 completed, no note) draft on 12/31 to verify empty drafts are cleaned up on move
+    const viewDec31 = await dev.training.getRunningDailyView('gpp1-running-2026-11-30', '2026-12-31');
+    await dev.training.saveRunningSession('gpp1-running-2026-11-30', '2026-12-31', viewDec31.sessions[0]);
+    expect(await dev.repository.getDailyRecord('gpp1-running-2026-11-30', '2026-12-31')).not.toBeNull();
+
+    // Move unstarted 12/31 session to 2027-01-01 -> allowed!
+    const movedRaw = structuredClone(SYNTHETIC_GPP1_RUNNING_RAW) as Record<string, unknown>;
+    const dec31 = (movedRaw.sessions as Record<string, unknown>[]).find((s) => s.sessionId === 'gpp1-run-2026-12-31')!;
+    dec31.date = '2027-01-01';
+
+    const preview = await dev.programs.previewImportJson(JSON.stringify(movedRaw));
+    expect(preview.success).toBe(true);
+    if (!preview.success) throw new Error('expected unstarted move to succeed');
+    await dev.programs.confirmStructuredImport(preview.preview, {
+      cycleMode: 'create_new',
+      allowPlanUpdate: true,
+    });
+
+    const updatedPlan = (await dev.repository.getProgram('gpp1-running-2026-11-30')) as RunningProgram;
+    expect(updatedPlan.sessions.find((s) => s.sessionId === 'gpp1-run-2026-12-31')?.date).toBe('2027-01-01');
+    // Empty draft on old date 12/31 was cleanly removed!
+    expect(await dev.repository.getDailyRecord('gpp1-running-2026-11-30', '2026-12-31')).toBeNull();
+  });
+});
+

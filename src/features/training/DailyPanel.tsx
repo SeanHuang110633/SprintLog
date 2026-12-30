@@ -1,12 +1,24 @@
 import { useEffect, useRef, useState } from 'react';
 import type { ChangeEvent } from 'react';
+import { BUILTIN_STRENGTH_EXERCISES } from '../../data/builtinExercises';
+import type { CreateExerciseInput } from '../../db/repository';
 import { addCalendarDays, isDateWithinRange, isValidDateOnly, toTaipeiDateOnly } from '../../domain/dateOnly';
 import { plannedInstanceId } from '../../domain/programs';
+import { isLegacyGroupsExercise, isReplacedExercise } from '../../domain/strength';
 import { isRunningProgram, isStrengthProgram, MUSCLE_LABELS } from '../../domain/types';
-import type { DailyExerciseRecord, DateOnly, Program, RunningProgram, StrengthProgram } from '../../domain/types';
+import type {
+  ActualSetRecord,
+  DailyExerciseRecord,
+  DateOnly,
+  ExerciseDefinition,
+  Program,
+  RunningProgram,
+  StrengthProgram,
+} from '../../domain/types';
+import { ExercisePicker } from '../exercises/ExercisePicker';
 import { ExerciseForm } from './ExerciseForm';
 import { RunningDailySection } from './RunningDailySection';
-import type { ExerciseEdit } from './service';
+import type { ActualSetInput, ExerciseEdit } from './service';
 import { TrainingService } from './service';
 import { useDailyTraining } from './useDailyTraining';
 
@@ -15,6 +27,9 @@ type Props = Readonly<{
   cyclePrograms?: readonly Program[];
   selectedDate?: DateOnly;
   service: TrainingService;
+  exerciseLibrary?: readonly ExerciseDefinition[];
+  recentExerciseKeys?: readonly string[];
+  onCreateCustomExercise?: (input: CreateExerciseInput) => Promise<ExerciseDefinition>;
   onUnsavedChange: (value: boolean) => void;
   onDateChange?: (date: string) => void;
   onRecordSaved?: () => void;
@@ -25,6 +40,9 @@ export function DailyPanel({
   cyclePrograms,
   selectedDate: externalDate,
   service,
+  exerciseLibrary = BUILTIN_STRENGTH_EXERCISES,
+  recentExerciseKeys = [],
+  onCreateCustomExercise,
   onUnsavedChange,
   onDateChange,
   onRecordSaved,
@@ -88,6 +106,9 @@ export function DailyPanel({
               hasRunningSibling={runningPrograms.some((rp) => isDateWithinRange(date, rp))}
               date={date}
               service={service}
+              exerciseLibrary={exerciseLibrary}
+              recentExerciseKeys={recentExerciseKeys}
+              onCreateCustomExercise={onCreateCustomExercise}
               onUnsavedChange={markUnsaved}
               onRecordSaved={onRecordSaved}
             />
@@ -114,19 +135,33 @@ type ContentProps = Readonly<{
   hasRunningSibling: boolean;
   date: string;
   service: TrainingService;
+  exerciseLibrary: readonly ExerciseDefinition[];
+  recentExerciseKeys: readonly string[];
+  onCreateCustomExercise?: (input: CreateExerciseInput) => Promise<ExerciseDefinition>;
   onUnsavedChange: (value: boolean) => void;
   onRecordSaved?: () => void;
 }>;
 
-function DailyContent({ program, hasRunningSibling, date, service, onUnsavedChange, onRecordSaved }: ContentProps) {
+function DailyContent({
+  program,
+  hasRunningSibling,
+  date,
+  service,
+  exerciseLibrary,
+  recentExerciseKeys,
+  onCreateCustomExercise,
+  onUnsavedChange,
+  onRecordSaved,
+}: ContentProps) {
   const daily = useDailyTraining(service, program.programId, date, onRecordSaved);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
   const [dirty, setDirty] = useState(false);
+  const [pickerTarget, setPickerTarget] = useState<{ instanceId: string; mode: 'replace' | 'reassign'; initialMuscle?: ExerciseDefinition['primaryMuscle'] } | null>(null);
   const addButton = useRef<HTMLButtonElement>(null);
   const sessions = program.sessions.filter((session) => session.date === date);
   const exercises = daily.view?.exercises ?? [];
-  const custom = exercises.filter((exercise) => exercise.source === 'custom');
+  const custom = exercises.filter((exercise) => exercise.source === 'custom' && !exercise.replacedFromInstanceId);
 
   function setDirtyState(value: boolean) {
     setDirty(value);
@@ -162,7 +197,50 @@ function DailyContent({ program, hasRunningSibling, date, service, onUnsavedChan
     setEditingId(null);
   }
 
+  async function handlePickerSelect(picked: ExerciseDefinition) {
+    if (!pickerTarget) return;
+    const target = pickerTarget;
+    setPickerTarget(null);
+    if (target.mode === 'replace') {
+      await daily.replaceExercise(target.instanceId, picked);
+    } else {
+      await daily.reassignHistorical(target.instanceId, picked);
+    }
+  }
+
   if (!daily.view) return daily.error ? <p role="alert" className="error-box">{daily.error}</p> : <p role="status">正在載入當日課表…</p>;
+
+  function renderCard(exercise: DailyExerciseRecord) {
+    return (
+      <ExerciseCard
+        key={exercise.instanceId}
+        exercise={exercise}
+        busy={daily.saving}
+        editing={editingId === exercise.instanceId}
+        onEdit={() => openEditor(exercise.instanceId)}
+        onCancel={closeEditor}
+        onDirty={() => setDirtyState(true)}
+        onSave={(input) => saveEdit(exercise.instanceId, input)}
+        onCompletion={(checked) => daily.setCompletion(exercise.instanceId, checked)}
+        onRemove={() => (
+          exercise.source === 'custom'
+            ? daily.removeCustom(exercise.instanceId)
+            : daily.setRemoved(exercise.instanceId, !exercise.removedFromDay)
+        )}
+        onUpdateSets={(sets) => daily.updateSets(exercise.instanceId, sets)}
+        onToggleSet={(setId, completed) => daily.toggleSet(exercise.instanceId, setId, completed)}
+        onAddSet={() => daily.addSet(exercise.instanceId)}
+        onDuplicateLastSet={() => daily.duplicateLastSet(exercise.instanceId)}
+        onQuickAddSets={(input) => daily.quickAddSets(exercise.instanceId, input)}
+        onDeleteSet={(setId) => daily.deleteSet(exercise.instanceId, setId)}
+        onCompleteAllSets={() => daily.completeAllSets(exercise.instanceId)}
+        onOpenReplace={() => setPickerTarget({ instanceId: exercise.instanceId, mode: 'replace', initialMuscle: exercise.primaryMuscle })}
+        onOpenReassign={() => setPickerTarget({ instanceId: exercise.instanceId, mode: 'reassign', initialMuscle: exercise.primaryMuscle })}
+        onRestoreOriginal={() => daily.restoreOriginal(exercise.instanceId)}
+        onConvertLegacy={() => daily.convertLegacyGroups(exercise.instanceId)}
+      />
+    );
+  }
 
   return <div className="daily-content">
     {sessions.length === 0 && custom.length === 0 && !hasRunningSibling && (
@@ -170,35 +248,50 @@ function DailyContent({ program, hasRunningSibling, date, service, onUnsavedChan
     )}
     {sessions.map((session) => <section className="session-group" key={session.sessionId} aria-label={session.title}>
       <h3>{session.title}</h3>
-      {session.exercises.map((planned) => {
-        const exercise = exercises.find((item) => item.instanceId === plannedInstanceId(session.sessionId, planned.exerciseId));
-        return exercise && <ExerciseCard key={exercise.instanceId} exercise={exercise} busy={daily.saving}
-          editing={editingId === exercise.instanceId} onEdit={() => openEditor(exercise.instanceId)}
-          onCancel={closeEditor} onDirty={() => setDirtyState(true)}
-          onSave={(input) => saveEdit(exercise.instanceId, input)}
-          onCompletion={(checked) => daily.setCompletion(exercise.instanceId, checked)}
-          onRemove={() => daily.setRemoved(exercise.instanceId, !exercise.removedFromDay)} />;
-      })}
+      {session.exercises.flatMap((planned) => {
+        const pid = plannedInstanceId(session.sessionId, planned.exerciseId);
+        const primary = exercises.find((item) => item.instanceId === pid);
+        const linked = exercises.filter((item) => item.replacedFromInstanceId === pid);
+        return [primary, ...linked].filter((item): item is DailyExerciseRecord => Boolean(item));
+      }).map(renderCard)}
     </section>)}
     {custom.length > 0 && <section className="session-group" aria-label="當日自訂動作">
       <h3>當日自訂動作</h3>
-      {custom.map((exercise) => <ExerciseCard key={exercise.instanceId} exercise={exercise} busy={daily.saving}
-        editing={editingId === exercise.instanceId} onEdit={() => openEditor(exercise.instanceId)}
-        onCancel={closeEditor} onDirty={() => setDirtyState(true)}
-        onSave={(input) => saveEdit(exercise.instanceId, input)}
-        onCompletion={(checked) => daily.setCompletion(exercise.instanceId, checked)}
-        onRemove={() => daily.removeCustom(exercise.instanceId)} />)}
+      {custom.map(renderCard)}
     </section>}
-    {adding ? <ExerciseForm saving={daily.saving} onSave={saveCustom} onDirty={() => setDirtyState(true)}
-      onCancel={() => { setDirtyState(false); setAdding(false); queueMicrotask(() => addButton.current?.focus()); }} />
-      : <button ref={addButton} type="button" className="subtle-button" onClick={() => {
+    {adding ? (
+      <ExerciseForm
+        saving={daily.saving}
+        exerciseLibrary={exerciseLibrary}
+        recentExerciseKeys={recentExerciseKeys}
+        onCreateCustomExercise={onCreateCustomExercise}
+        onSave={saveCustom}
+        onDirty={() => setDirtyState(true)}
+        onCancel={() => { setDirtyState(false); setAdding(false); queueMicrotask(() => addButton.current?.focus()); }}
+      />
+    ) : (
+      <button ref={addButton} type="button" className="subtle-button" onClick={() => {
         if (!canDiscard()) return;
         setDirtyState(false);
         setEditingId(null);
         setAdding(true);
-      }}>新增當日自訂動作</button>}
+      }}>新增當日自訂動作</button>
+    )}
     {daily.error && <p role="alert" className="error-box">{daily.error}</p>}
     {daily.view.record?.syncStatus === 'dirty' && <p className="muted">已存到本機 · 尚未同步</p>}
+
+    {pickerTarget && (
+      <ExercisePicker
+        open={Boolean(pickerTarget)}
+        title={pickerTarget.mode === 'replace' ? '選擇當日替換動作' : '重新指定歷史動作（修改前將自動保存快照）'}
+        library={exerciseLibrary}
+        recentKeys={recentExerciseKeys}
+        initialMuscle={pickerTarget.initialMuscle ?? 'all'}
+        onSelect={(picked) => { void handlePickerSelect(picked).catch(() => undefined); }}
+        onCreateCustom={onCreateCustomExercise}
+        onClose={() => setPickerTarget(null)}
+      />
+    )}
   </div>;
 }
 
@@ -212,10 +305,100 @@ type CardProps = Readonly<{
   onSave: (input: ExerciseEdit) => Promise<unknown>;
   onCompletion: (value: boolean) => Promise<unknown>;
   onRemove: () => Promise<unknown>;
+  onUpdateSets: (sets: readonly ActualSetInput[]) => Promise<unknown>;
+  onToggleSet: (setId: string, completed: boolean) => Promise<unknown>;
+  onAddSet: () => Promise<unknown>;
+  onDuplicateLastSet: () => Promise<unknown>;
+  onQuickAddSets: (input: Readonly<{ count: number; weightKg: number; reps: number }>) => Promise<unknown>;
+  onDeleteSet: (setId: string) => Promise<unknown>;
+  onCompleteAllSets: () => Promise<unknown>;
+  onOpenReplace: () => void;
+  onOpenReassign: () => void;
+  onRestoreOriginal: () => Promise<unknown>;
+  onConvertLegacy: () => Promise<unknown>;
 }>;
 
-function ExerciseCard({ exercise, busy, editing, onEdit, onCancel, onDirty, onSave, onCompletion, onRemove }: CardProps) {
+function formatPlannedGroups(groups: readonly { sets: number; reps: number; weightKg: number }[]): string {
+  return groups.map((g) => `${g.weightKg}kg × ${g.reps} × ${g.sets}`).join(' / ');
+}
+
+function ExerciseCard({
+  exercise,
+  busy,
+  editing,
+  onEdit,
+  onCancel,
+  onDirty,
+  onSave,
+  onCompletion,
+  onRemove,
+  onUpdateSets,
+  onToggleSet,
+  onAddSet,
+  onDuplicateLastSet,
+  onQuickAddSets,
+  onDeleteSet,
+  onCompleteAllSets,
+  onOpenReplace,
+  onOpenReassign,
+  onRestoreOriginal,
+  onConvertLegacy,
+}: CardProps) {
   const editButton = useRef<HTMLButtonElement>(null);
+  const [quickOpen, setQuickOpen] = useState(false);
+  const [quickWeight, setQuickWeight] = useState(() => String(exercise.actualSets?.at(-1)?.weightKg ?? exercise.actualGroups.at(-1)?.weightKg ?? 0));
+  const [quickReps, setQuickReps] = useState(() => String(exercise.actualSets?.at(-1)?.reps ?? exercise.actualGroups.at(-1)?.reps ?? 8));
+  const [quickCount, setQuickCount] = useState('3');
+
+  const replaced = isReplacedExercise(exercise);
+  const legacyOnly = exercise.actualSets === undefined;
+  const legacyOrderUnknown = isLegacyGroupsExercise(exercise);
+  const sets: readonly ActualSetRecord[] = exercise.actualSets ?? [];
+  const [draftValues, setDraftValues] = useState<Record<string, { weightKg: string; reps: string }>>({});
+
+  function getDraft(set: ActualSetRecord): { weightKg: string; reps: string } {
+    return draftValues[set.setId] ?? { weightKg: String(set.weightKg), reps: String(set.reps) };
+  }
+
+  function buildMergedSets(toggleTarget?: { setId: string; completed: boolean }): ActualSetInput[] {
+    return sets.map((s) => {
+      const draft = draftValues[s.setId];
+      const w = draft ? Number(draft.weightKg) : s.weightKg;
+      const r = draft ? Number(draft.reps) : s.reps;
+      const weightKg = Number.isFinite(w) && w >= 0 ? w : s.weightKg;
+      const reps = Number.isInteger(r) && r > 0 ? r : s.reps;
+      const completed = toggleTarget && toggleTarget.setId === s.setId ? toggleTarget.completed : s.completed;
+      return { ...s, weightKg, reps, completed };
+    });
+  }
+
+  function commitDrafts() {
+    if (Object.keys(draftValues).length === 0) return;
+    const next = buildMergedSets();
+    setDraftValues({});
+    void onUpdateSets(next).catch(() => undefined);
+  }
+
+  function handleSetToggle(setId: string, completed: boolean) {
+    if (Object.keys(draftValues).length > 0) {
+      const next = buildMergedSets({ setId, completed });
+      setDraftValues({});
+      void onUpdateSets(next).catch(() => undefined);
+      return;
+    }
+    void onToggleSet(setId, completed).catch(() => undefined);
+  }
+
+  function submitQuickAdd() {
+    const count = Number(quickCount);
+    const weightKg = Number(quickWeight);
+    const reps = Number(quickReps);
+    if (!Number.isInteger(count) || count <= 0 || !Number.isFinite(weightKg) || weightKg < 0 || !Number.isInteger(reps) || reps <= 0) {
+      return;
+    }
+    void onQuickAddSets({ count, weightKg, reps }).then(() => setQuickOpen(false)).catch(() => undefined);
+  }
+
   return <article className={`exercise-card${exercise.removedFromDay ? ' removed' : ''}`}>
     <div className="exercise-row">
       <div className="exercise-info">
@@ -226,8 +409,19 @@ function ExerciseCard({ exercise, busy, editing, onEdit, onCancel, onDirty, onSa
               onChange={(event) => { void onCompletion(event.target.checked).catch(() => undefined); }} />
             <span>{exercise.completed ? '已完成' : '未完成'}</span>
           </label>
-          <div className="exercise-title"><strong>{exercise.name}</strong><span>{MUSCLE_LABELS[exercise.primaryMuscle]}</span></div>
+          <div className="exercise-title">
+            <strong>{exercise.name}</strong>
+            <span>{MUSCLE_LABELS[exercise.primaryMuscle]}</span>
+            {replaced && <span className="pill-badge">已替換</span>}
+            {exercise.replacedFromInstanceId && <span className="pill-badge">中途接續替換</span>}
+            {legacyOrderUnknown && <span className="pill-badge">舊版分組（組序未知）</span>}
+          </div>
         </div>
+        {replaced && exercise.plannedSnapshot && (
+          <p className="muted replaced-origin">
+            原訂：{exercise.plannedSnapshot.name} · 計畫：{formatPlannedGroups(exercise.plannedSnapshot.plannedGroups)}
+          </p>
+        )}
         {exercise.removedFromDay ? <p className="muted exercise-status">已從當日移除，原課表仍保留。</p> :
           <ul className="group-summary">{exercise.actualGroups.map((group, index) => <li key={index}>
             {group.weightKg} kg × {group.reps} 次 × {group.sets} 組
@@ -235,6 +429,11 @@ function ExerciseCard({ exercise, busy, editing, onEdit, onCancel, onDirty, onSa
         {exercise.note && <p className="exercise-note">{exercise.note}</p>}
       </div>
       <div className="button-row exercise-actions">
+        {!exercise.removedFromDay && (
+          <button type="button" className="subtle-button compact-btn" disabled={busy} onClick={onOpenReplace}>
+            替換動作
+          </button>
+        )}
         <button ref={editButton} type="button" className="subtle-button" onClick={onEdit}>編輯 {exercise.name}</button>
         <button type="button" className="subtle-button" disabled={busy}
           aria-label={`${exercise.name}：${exercise.removedFromDay ? '恢復當日動作' : exercise.source === 'custom' ? '刪除自訂動作' : '從當日移除'}`}
@@ -243,6 +442,131 @@ function ExerciseCard({ exercise, busy, editing, onEdit, onCancel, onDirty, onSa
         </button>
       </div>
     </div>
+
+    {!exercise.removedFromDay && !editing && (
+      <div className="per-set-section">
+        {legacyOnly ? (
+          <div className="button-row">
+            <button type="button" className="subtle-button compact-btn" disabled={busy} onClick={() => { void onConvertLegacy().catch(() => undefined); }}>
+              轉為逐組紀錄
+            </button>
+            <button type="button" className="subtle-button compact-btn" disabled={busy} onClick={onOpenReassign}>
+              重新指定動作
+            </button>
+          </div>
+        ) : (
+          <>
+            {sets.length > 0 && (
+              <div className="set-table" aria-label={`${exercise.name} 逐組紀錄`}>
+                <div className="set-table-head">
+                  <span>組次</span>
+                  <span>重量 (kg)</span>
+                  <span>次數</span>
+                  <span>完成</span>
+                  <span />
+                </div>
+                {sets.map((set) => {
+                  const draft = getDraft(set);
+                  return (
+                    <div className={`set-row${set.completed ? ' is-done' : ''}`} key={set.setId}>
+                      <span className="set-index">{set.setIndex}</span>
+                      <input
+                        type="number"
+                        min="0"
+                        step="any"
+                        className="set-num-input"
+                        aria-label={`${exercise.name} 第 ${set.setIndex} 組重量`}
+                        value={draft.weightKg}
+                        onChange={(event) => {
+                          const val = event.target.value;
+                          setDraftValues((curr) => ({ ...curr, [set.setId]: { ...getDraft(set), weightKg: val } }));
+                        }}
+                        onBlur={commitDrafts}
+                      />
+                      <input
+                        type="number"
+                        min="1"
+                        step="1"
+                        className="set-num-input"
+                        aria-label={`${exercise.name} 第 ${set.setIndex} 組次數`}
+                        value={draft.reps}
+                        onChange={(event) => {
+                          const val = event.target.value;
+                          setDraftValues((curr) => ({ ...curr, [set.setId]: { ...getDraft(set), reps: val } }));
+                        }}
+                        onBlur={commitDrafts}
+                      />
+                      <label className="set-check-cell">
+                        <input
+                          type="checkbox"
+                          aria-label={`${exercise.name} 第 ${set.setIndex} 組完成`}
+                          checked={set.completed}
+                          disabled={busy}
+                          onChange={(event) => handleSetToggle(set.setId, event.target.checked)}
+                        />
+                      </label>
+                      <button
+                        type="button"
+                        className="subtle-button compact-btn set-del-btn"
+                        aria-label={`刪除 ${exercise.name} 第 ${set.setIndex} 組`}
+                        disabled={busy}
+                        onClick={() => { void onDeleteSet(set.setId).catch(() => undefined); }}
+                      >
+                        ✕
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            <div className="button-row set-controls">
+              <button type="button" className="subtle-button compact-btn" disabled={busy} onClick={() => { void onAddSet().catch(() => undefined); }}>
+                新增一組
+              </button>
+              <button type="button" className="subtle-button compact-btn" disabled={busy || sets.length === 0} onClick={() => { void onDuplicateLastSet().catch(() => undefined); }}>
+                複製上一組
+              </button>
+              <button type="button" className="subtle-button compact-btn" disabled={busy} onClick={() => setQuickOpen((v) => !v)}>
+                快速新增
+              </button>
+              {replaced && exercise.source === 'planned' && (
+                <button type="button" className="subtle-button compact-btn" disabled={busy} onClick={() => { void onRestoreOriginal().catch(() => undefined); }}>
+                  恢復原訂動作
+                </button>
+              )}
+              <button
+                type="button"
+                className="subtle-button compact-btn"
+                disabled={busy || sets.length === 0 || exercise.completed}
+                onClick={() => { void onCompleteAllSets().catch(() => undefined); }}
+              >
+                全部完成
+              </button>
+            </div>
+
+            {quickOpen && (
+              <div className="quick-add-bar">
+                <label className="compact-input">
+                  重量 kg
+                  <input type="number" min="0" step="any" value={quickWeight} onChange={(e) => setQuickWeight(e.target.value)} />
+                </label>
+                <label className="compact-input">
+                  次數
+                  <input type="number" min="1" step="1" value={quickReps} onChange={(e) => setQuickReps(e.target.value)} />
+                </label>
+                <label className="compact-input">
+                  組數
+                  <input type="number" min="1" max="20" step="1" value={quickCount} onChange={(e) => setQuickCount(e.target.value)} />
+                </label>
+                <button type="button" className="compact-btn" disabled={busy} onClick={submitQuickAdd}>展開新增</button>
+              </div>
+            )}
+          </>
+        )}
+      </div>
+    )}
+
     {editing && <ExerciseForm exercise={exercise} saving={busy} onDirty={onDirty} onSave={(input) => onSave(input)}
       onCancel={() => { onCancel(); queueMicrotask(() => editButton.current?.focus()); }} />}
   </article>;

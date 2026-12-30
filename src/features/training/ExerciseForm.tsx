@@ -1,19 +1,33 @@
 import { useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
+import type { CreateExerciseInput } from '../../db/repository';
 import { MUSCLE_GROUPS, MUSCLE_LABELS } from '../../domain/types';
-import type { DailyExerciseRecord, MuscleGroup } from '../../domain/types';
+import type { DailyExerciseRecord, ExerciseDefinition, MuscleGroup } from '../../domain/types';
+import { ExercisePicker } from '../exercises/ExercisePicker';
 import type { ExerciseEdit } from './service';
 
 type GroupInput = { sets: string; reps: string; weightKg: string };
 type Props = Readonly<{
   exercise?: DailyExerciseRecord;
+  exerciseLibrary?: readonly ExerciseDefinition[];
+  recentExerciseKeys?: readonly string[];
+  onCreateCustomExercise?: (input: CreateExerciseInput) => Promise<ExerciseDefinition>;
   saving: boolean;
   onSave: (input: ExerciseEdit, exerciseKey: string) => Promise<unknown>;
   onCancel: () => void;
   onDirty: () => void;
 }>;
 
-export function ExerciseForm({ exercise, saving, onSave, onCancel, onDirty }: Props) {
+export function ExerciseForm({
+  exercise,
+  exerciseLibrary,
+  recentExerciseKeys,
+  onCreateCustomExercise,
+  saving,
+  onSave,
+  onCancel,
+  onDirty,
+}: Props) {
   const [name, setName] = useState(exercise?.name ?? '');
   const [exerciseKey, setExerciseKey] = useState(exercise?.exerciseKey ?? '');
   const [muscle, setMuscle] = useState<MuscleGroup>(exercise?.primaryMuscle ?? 'quads');
@@ -21,6 +35,7 @@ export function ExerciseForm({ exercise, saving, onSave, onCancel, onDirty }: Pr
     sets: String(group.sets), reps: String(group.reps), weightKg: String(group.weightKg),
   })) ?? [{ sets: '1', reps: '8', weightKg: '0' }]);
   const [note, setNote] = useState(exercise?.note ?? '');
+  const [pickerOpen, setPickerOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const firstInput = useRef<HTMLInputElement>(null);
   useEffect(() => { firstInput.current?.focus(); }, []);
@@ -55,6 +70,13 @@ export function ExerciseForm({ exercise, saving, onSave, onCancel, onDirty }: Pr
   }
 
   return <form className="exercise-form" onSubmit={submit} aria-label={exercise ? `編輯 ${exercise.name}` : '新增自訂動作'}>
+    {!exercise && exerciseLibrary && exerciseLibrary.length > 0 && (
+      <div className="button-row" style={{ marginTop: 0, marginBottom: 12 }}>
+        <button type="button" className="subtle-button" onClick={() => setPickerOpen(true)}>
+          從動作資料庫搜尋選取
+        </button>
+      </div>
+    )}
     <div className="form-grid two-column">
       <label>動作名稱<input ref={firstInput} value={name} onChange={(event) => { setName(event.target.value); onDirty(); }} required /></label>
       <label>動作種類 ID<input value={exerciseKey} onChange={(event) => { setExerciseKey(event.target.value); onDirty(); }} required disabled={Boolean(exercise)} /></label>
@@ -80,5 +102,22 @@ export function ExerciseForm({ exercise, saving, onSave, onCancel, onDirty }: Pr
       <button type="submit" disabled={saving}>保存當日修改</button>
       <button type="button" className="subtle-button" onClick={onCancel}>取消</button>
     </div>
+    {pickerOpen && exerciseLibrary && (
+      <ExercisePicker
+        open={pickerOpen}
+        title="從動作資料庫選擇"
+        library={exerciseLibrary}
+        recentKeys={recentExerciseKeys}
+        onSelect={(picked) => {
+          setName(picked.name);
+          setExerciseKey(picked.exerciseKey);
+          setMuscle(picked.primaryMuscle);
+          onDirty();
+          setPickerOpen(false);
+        }}
+        onCreateCustom={onCreateCustomExercise}
+        onClose={() => setPickerOpen(false)}
+      />
+    )}
   </form>;
 }

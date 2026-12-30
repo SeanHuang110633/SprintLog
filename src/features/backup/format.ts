@@ -9,15 +9,31 @@ import {
   validateProgram,
 } from '../../domain/schemas';
 import { isRunningProgram, MUSCLE_GROUPS, RUNNING_PHASES } from '../../domain/types';
-import type { DailyRecord, Program, RunningSessionRecord } from '../../domain/types';
+import type {
+  DailyRecord,
+  ExerciseDefinition,
+  ExerciseKeyMapping,
+  Program,
+  RunningSessionRecord,
+} from '../../domain/types';
+
+export type BackupFormatVersions = Readonly<{
+  program: number;
+  backup: number;
+  dailyRecord: number;
+  exerciseLibrary: number;
+}>;
 
 export type BackupData = Readonly<{
   schemaVersion: 1;
+  formatVersions?: BackupFormatVersions;
   exportedAt: string;
   activeProgramId: string | null;
   activeCycleId?: string | null;
   programs: readonly Program[];
   dailyRecords: readonly DailyRecord[];
+  exercises?: readonly ExerciseDefinition[];
+  exerciseMappings?: readonly ExerciseKeyMapping[];
 }>;
 
 export type BackupError = Readonly<{ path: string; reason: string }>;
@@ -33,6 +49,27 @@ const numberOrRange = z.union([
 ]);
 const restValue = z.union([numberOrRange, nonBlank]);
 
+const actualSetSchema = z.looseObject({
+  setId: nonBlank,
+  setIndex: z.number().int().positive(),
+  weightKg: finiteNonNeg,
+  reps: z.number().int().positive(),
+  completed: z.boolean(),
+  rpe: z.number().finite().min(1).max(10).optional(),
+  rir: z.number().finite().min(0).max(10).optional(),
+  restSec: finiteNonNeg.optional(),
+  note: z.string().max(200).optional(),
+  completedAt: z.string().optional(),
+});
+
+const plannedExerciseSnapshotSchema = z.looseObject({
+  exerciseKey: nonBlank,
+  name: nonBlank,
+  primaryMuscle: z.enum(MUSCLE_GROUPS),
+  plannedGroups: z.array(setGroupSchema),
+  note: z.string().max(500).optional(),
+});
+
 const exerciseSchema = z.strictObject({
   instanceId: nonBlank,
   source: z.enum(['planned', 'custom']),
@@ -40,9 +77,44 @@ const exerciseSchema = z.strictObject({
   name: nonBlank,
   primaryMuscle: z.enum(MUSCLE_GROUPS),
   actualGroups: z.array(setGroupSchema),
+  actualSets: z.array(actualSetSchema).optional(),
+  plannedSnapshot: plannedExerciseSnapshotSchema.optional(),
+  replacedFromInstanceId: nonBlank.optional(),
+  legacyGroupsOrderUnknown: z.boolean().optional(),
   completed: z.boolean(),
   removedFromDay: z.boolean().optional(),
   note: z.string().max(500, '備註不可超過 500 字').optional(),
+});
+
+export const exerciseDefinitionSchema = z.looseObject({
+  exerciseKey: nonBlank,
+  name: nonBlank,
+  englishName: z.string().max(200).optional(),
+  primaryMuscle: z.enum(MUSCLE_GROUPS),
+  secondaryMuscles: z.array(z.enum(MUSCLE_GROUPS)).optional(),
+  equipment: z.string().max(100).optional(),
+  aliases: z.array(z.string()),
+  isCustom: z.boolean(),
+  isActive: z.boolean(),
+  createdAt: z.iso.datetime(),
+  updatedAt: z.iso.datetime(),
+  revision: z.number().int().positive(),
+});
+
+export const exerciseMappingSchema = z.looseObject({
+  sourceKey: nonBlank,
+  targetExerciseKey: nonBlank,
+  sourceName: z.string().max(200).optional(),
+  createdAt: z.iso.datetime(),
+  updatedAt: z.iso.datetime(),
+  revision: z.number().int().positive(),
+});
+
+const formatVersionsSchema = z.strictObject({
+  program: z.number().int().positive(),
+  backup: z.number().int().positive(),
+  dailyRecord: z.number().int().positive(),
+  exerciseLibrary: z.number().int().positive(),
 });
 
 const runningActualSegmentSchema = z.looseObject({
@@ -126,11 +198,14 @@ const runningRecordSchema = z.looseObject({
 
 const backupSchema = z.strictObject({
   schemaVersion: z.literal(1),
+  formatVersions: formatVersionsSchema.optional(),
   exportedAt: z.iso.datetime(),
   activeProgramId: z.string().nullable(),
   activeCycleId: z.string().nullable().optional(),
   programs: z.array(z.unknown()),
   dailyRecords: z.array(z.unknown()),
+  exercises: z.array(z.unknown()).optional(),
+  exerciseMappings: z.array(z.unknown()).optional(),
 });
 
 function pathOf(path: readonly PropertyKey[]): string {
@@ -267,8 +342,14 @@ export function parseBackupJson(text: string): BackupParseResult {
       if (exercise.source === 'custom' && !exercise.instanceId.startsWith('custom:')) {
         errors.push({ path: `${path}.instanceId`, reason: '自訂動作 ID 格式錯誤' });
       }
-      if (exercise.completed && (exercise.removedFromDay || exercise.actualGroups.length === 0)) {
+      const totalSets = exercise.actualSets !== undefined
+        ? exercise.actualSets.length
+        : exercise.actualGroups.length;
+      if (exercise.completed && (exercise.removedFromDay || totalSets === 0)) {
         errors.push({ path: `${path}.completed`, reason: '已完成動作不可為零組或已移除' });
+      }
+      if (exercise.removedFromDay && exercise.actualSets?.some((s) => s.completed)) {
+        errors.push({ path: `${path}.actualSets`, reason: '已移除動作不可包含已完成組次' });
       }
     });
     for (const plannedId of plannedIds) {
@@ -279,6 +360,44 @@ export function parseBackupJson(text: string): BackupParseResult {
     records.push(record);
   });
 
+  const exercises: ExerciseDefinition[] = [];
+  const seenExKeys = new Set<string>();
+  (parsed.data.exercises ?? []).forEach((rawEx, idx) => {
+    const exParsed = exerciseDefinitionSchema.safeParse(rawEx);
+    if (!exParsed.success) {
+      errors.push(...exParsed.error.issues.map((issue) => ({
+        path: `$.exercises[${idx}]${pathOf(issue.path).slice(1)}`,
+        reason: issue.message,
+      })));
+      return;
+    }
+    const def = exParsed.data as ExerciseDefinition;
+    if (seenExKeys.has(def.exerciseKey)) {
+      errors.push({ path: `$.exercises[${idx}].exerciseKey`, reason: '重複的動作識別碼' });
+    }
+    seenExKeys.add(def.exerciseKey);
+    exercises.push(def);
+  });
+
+  const exerciseMappings: ExerciseKeyMapping[] = [];
+  const seenMapKeys = new Set<string>();
+  (parsed.data.exerciseMappings ?? []).forEach((rawMap, idx) => {
+    const mapParsed = exerciseMappingSchema.safeParse(rawMap);
+    if (!mapParsed.success) {
+      errors.push(...mapParsed.error.issues.map((issue) => ({
+        path: `$.exerciseMappings[${idx}]${pathOf(issue.path).slice(1)}`,
+        reason: issue.message,
+      })));
+      return;
+    }
+    const mapping = mapParsed.data as ExerciseKeyMapping;
+    if (seenMapKeys.has(mapping.sourceKey)) {
+      errors.push({ path: `$.exerciseMappings[${idx}].sourceKey`, reason: '重複的動作對應來源 Key' });
+    }
+    seenMapKeys.add(mapping.sourceKey);
+    exerciseMappings.push(mapping);
+  });
+
   if (parsed.data.activeProgramId !== null && !programIds.has(parsed.data.activeProgramId)) {
     errors.push({ path: '$.activeProgramId', reason: '找不到對應的備份週期' });
   }
@@ -287,11 +406,14 @@ export function parseBackupJson(text: string): BackupParseResult {
     success: true,
     data: {
       schemaVersion: 1,
+      ...(parsed.data.formatVersions ? { formatVersions: parsed.data.formatVersions } : {}),
       exportedAt: parsed.data.exportedAt,
       activeProgramId: parsed.data.activeProgramId,
       ...(parsed.data.activeCycleId !== undefined ? { activeCycleId: parsed.data.activeCycleId } : {}),
       programs,
       dailyRecords: records,
+      ...(parsed.data.exercises !== undefined ? { exercises } : {}),
+      ...(parsed.data.exerciseMappings !== undefined ? { exerciseMappings } : {}),
     },
   };
 }
